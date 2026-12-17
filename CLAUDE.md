@@ -1,38 +1,80 @@
 # Gym Tracker — Claude Code Context
 
 ## What this is
-Personal training log with AI-powered workout analysis. Tracks sessions,
-computes Relative Training Volume (RTV) per muscle group, and generates
-narrative coaching via LLM. Built as a portfolio project demonstrating
-structured AI integration with real, personal data.
+Personal training and sport log with AI-powered workout analysis. Tracks gym
+sessions and sport activities, computes Relative Training Volume (RTV) per muscle
+group and sRPE training load, and generates narrative coaching via LLM. Built as a
+portfolio project demonstrating structured AI integration with real, personal data.
 
 ## Stack
-Python · Streamlit · Pandas · Plotly · Anthropic API (claude-sonnet) · Ollama
+Python · Streamlit (multipage) · Pandas · Plotly · Anthropic API · Ollama · pytest
 
 ## Project structure
-- app.py — Streamlit UI, three-tab layout
-- config.py — exercise library loader, muscle mapping (no hardcoded reference athlete)
-- data_manager.py — session and bodyweight read/write, schema defaults
-- metrics.py — RTV calculations, muscle scoring, period filtering, 1RM estimation
-- llm.py — Claude API calls, prompt building, session and muscle context formatting
+- app.py — multipage shell only: page config, init_files, reload_exercises, CSS,
+  logo, `st.navigation(position="top")`
+- views/ — one Streamlit page per file (see Pages); helpers for a page live in
+  views/<page>_*.py
+- ui.py — design system: global CSS (`inject_css`), colour tokens, chart helpers
+  (`style_fig`/`plot`), Italian formatters, HTML components (tiles, badges, rings…)
+- .streamlit/config.toml — theme (light + dark), fonts, static serving
+- static/ — logo and favicon
+- paths.py — data folder resolution (`GYM_DATA_DIR` env var, else ./data)
+- config.py — exercise library loader, muscle mapping, SPORTS catalog
+- library.py — exercises.json I/O: effective days, routine editing and sync,
+  exercise CRUD/rename
+- data_manager.py — sessions, activities, bodyweight, settings, coach history,
+  workout draft, backup; schema defaults
+- metrics.py — RTV, muscle scoring, period filtering, 1RM, records, sport stats,
+  training load / ACWR, consistency, dashboard aggregates
+- llm.py — LLM backends (call + stream), prompt building, ExRx/muscle suggestion
+- hevy_importer.py — Hevy CSV import
+- scripts/make_demo_data.py — synthetic demo dataset; scripts/ui_gallery.py — design
+  system gallery
+- tests/ — pytest suite (golden RTV/e1RM tests, data layer, library, metrics)
 - launch.bat — Windows one-click launcher
 - data/ — personal training data (gitignored, never touch)
 - data/exercises.json — exercise library with muscle weights, set types, metadata
 - assets/ — screenshots for README
 
-## Tab layout
-1. Allenamento — session logging (card-based) + session history (Storico, paginated,
-   full sets×reps / set-type detail per exercise)
-2. Analisi — muscle balance radar + bar list (bars switch to "% of reference athlete"
-   when the reference checkbox is on) → weekly RTV trend per muscle (stacked bars,
-   12/26/52 weeks, reference total as dotted line) → Costanza (day view: 26-week rest/trained calendar; week view: one cell per ISO week, rows = years, shaded by sessions 0–4+; plus
-   stat tiles) → Progressione (records/stall table, load + e1RM chart,
-   RTV chart) → AI coaching
-3. Profilo — bodyweight log + chart, persistent notes, goal, exercise management tools,
-   Hevy import
+## Pages (top navigation)
+1. Oggi (views/today.py, default) — daily dashboard: next suggested workout, week
+   progress vs weekly target, streak, recent records and stalls, muscles last 7 days
+   vs reference, load status, last session/activity, mini consistency heatmap
+2. Allenamento (views/workout.py) — Registra: card-based session logging (draft
+   persisted to disk), PR summary on save, edit mode; Storico: filtered, paginated
+   history with edit/delete
+3. Sport (views/sport.py) — log/edit sport activities, activity list, per-sport stats
+   and personal bests, custom sports
+4. Analisi (views/analysis.py) — Muscoli (radar + bar list vs reference athlete) ·
+   Trend (weekly RTV per muscle) · Costanza (day/week calendars, gym + sport) ·
+   Progressi (records/stalls, load + e1RM, RTV) · Carico (weekly sRPE, ACWR)
+5. Coach (views/coach.py) — AI coaching: four focus modes + free question, streamed
+   answer, saved history
+6. Profilo (views/profile.py) — Profilo (name, goal, weekly target, notes,
+   bodyweight) · Schede (routine editor) · Esercizi (exercise library, AI muscle
+   suggestion, ExRx) · Dati (Hevy import + mapping, backup, AI backend settings)
 
-Chart colours come from the `_C_SERIES` palette in app.py (fixed order, one slot per
-muscle in MUSCLES order; light/dark variants picked via `st.context.theme`).
+Cross-page hand-off uses `nav_*` session_state keys + `st.switch_page`, because
+Streamlit wipes a page's widget state when you leave it. The target page pops the key
+on arrival: `nav_workout_day_id` (0 = free workout; opens a draft for that day),
+`nav_edit_session_id`, `nav_sport_id`, `nav_edit_activity_id`, `nav_progress_exercise`,
+`nav_coach_focus`, `nav_profile_tab`. Deep links: Analisi `?sez=muscoli|trend|costanza|
+progressi|carico`, Sport `?vista=registra|attivita|statistiche`, Profilo
+`?sez=profilo|schede|esercizi|dati`. Pages read these query params by hand before the
+widget renders: never use `bind="query-params"` on a widget with `format_func` or icons,
+because Streamlit writes the formatted label to the URL and drops plain ids.
+
+## Design system
+All visuals go through ui.py: `ui.page_header`, `ui.section`, `ui.stat_tiles`,
+`ui.card`, `ui.bar_list`, `ui.badge`, `ui.empty_state`, `ui.style_fig` + `ui.plot`.
+Chart colours: `ui.SERIES` (validated colour-blind-safe palette, fixed order, one
+slot per muscle in MUSCLES order, light/dark variants via `st.context.theme`);
+status colours (`ui.GOOD/WARN/SERIOUS/CRIT`) always paired with icon + label.
+Orange (`ui.ACCENT`) means gym everywhere; sports get `ui.sport_color(rank)` (rank by
+all-time minutes, orange slot skipped) on every page, so a sport keeps its colour.
+Custom CSS classes are prefixed `gt-`. `st.html` sanitises with DOMPurify: inline SVG
+is stripped, and a style block whose text contains `<` followed by a letter is
+dropped entirely. UI text is Italian (decimal comma via `ui.fmt_num`), code English.
 
 ## Key logic
 
@@ -92,17 +134,23 @@ RTV per muscle in Italian muscle names. There is no hardcoded `REFERENCE_ATHLETE
 in config.py — the JSON is the single source of truth.
 
 ### Routine sync on save
-When a session is saved, app.py compares the submitted exercises against the
-current day's exercise list and writes structural changes back to exercises.json:
+When a new session is saved with "Aggiorna la scheda" on, views/workout.py calls
+`library.sync_routine(day_id, [(name, set_type), …])`, which compares the submitted
+exercises against the day's list and writes structural changes back to exercises.json:
 - Added exercises: append their `day_ids` entry for this day
 - Removed exercises: remove this day from their `day_ids`
 - Changed set_type: update `set_type` on the exercise record
+- Order: stored as the day's `order` override in exercises.json `days`
+Excluded warm-up exercises are hidden in the logger and never removed by the sync.
+Editing a past session never syncs the routine.
 
 Removing a hardcoded-only exercise (no JSON record) creates a JSON record with
 the remaining days, so the removal sticks.
 
-Built-in days (D1–D4) use `day_ids` on exercises; custom days have a
-`days[i].exercises` list and are handled separately.
+Built-in days (D1–D4) use `day_ids` on exercises (plus optional `order`/`hidden`
+entries in `days`); custom days have a `days[i].exercises` list and are handled
+separately. Built-in days can be hidden, never deleted. Day 0 is "Non assegnato"
+(Hevy) / free workout: no prefill, no sync.
 
 ### Hevy import
 Workouts whose title has no D1–D4 prefix are imported as day 0 "Non assegnato"
@@ -112,9 +160,29 @@ never pre-populate a real day's form. The import preview lists them.
 ### Session data model
 sessions.csv columns (one row per exercise per session):
 `session_id, date, day_id, day_name, exercise, variant, type, sets, reps,
-value, value2, set_type, reps_actual, value_drop, reps_drop, skipped, note`
+value, value2, set_type, reps_actual, value_drop, reps_drop, skipped, note,
+duration_min, rpe` (the last two are session-level, nullable)
 
 Old rows missing new columns are backfilled with safe defaults by load_sessions().
+Writes always rewrite the whole file with the full schema (never append rows to a
+file that may have an older column set).
+
+### Other data files (all in the data folder, see paths.py)
+- activities.csv — sport activities: `activity_id, date, start_time, sport, title,
+  duration_min, distance_km, elevation_m, avg_hr, max_hr, calories, rpe, feeling, note`
+  (sport ids from `config.SPORTS` or custom sports in settings)
+- bodyweight.csv, memory.txt (persistent notes), goal.txt
+- settings.json — athlete_name, weekly_target, llm_backend/ollama_model/claude_model
+  overrides, custom_sports
+- coach_history.json — saved AI analyses (newest first, max 100)
+- workout_draft.json — the in-progress workout, so it survives reloads and page switches
+- hevy_exercise_map.json — Hevy → app exercise names
+
+### Sport and training load
+Sport training load is session-RPE: `duration_min × rpe` (Foster). Gym sessions
+contribute only when both duration_min and rpe are logged. ACWR = acute (7-day load) /
+chronic (28-day load / 4); zones: <0.8 low, 0.8–1.3 optimal, 1.3–1.5 high, >1.5 very
+high. Weekly target and streaks count gym sessions and sport activities together.
 
 Bodyweight per session comes from `make_bodyweight_lookup()` in data_manager.py:
 latest measurement on or before the date; sessions before the first measurement
@@ -146,12 +214,23 @@ ignored). weighted_bw uses total load (bodyweight + added).
   fractional split across muscles; reuse them instead of re-deriving RTV.
 - `weekly_muscle_rtv(df, n_weeks)` — Monday-based weekly RTV per muscle.
 - `daily_session_counts(df)` — sessions per date for the calendar.
+- `session_table(df)` — one row per session (RTV, volume, duration, RPE, sRPE, PRs);
+  `pr_flags` / `new_prs_for_session` — PR detection with the same signal as
+  `exercise_records` (first-ever entry is not a PR).
+- Sport: `pace_text`, `sports_weekly`, `sport_totals`, `sport_bests`, `is_activity_best`.
+- Load: `daily_load`, `weekly_load`, `acwr_series`, `current_acwr`.
+- Consistency/dashboard: `active_days`, `weekly_streak`, `consistency_kpis`,
+  `day_calendar`, `iso_week_counts`, `week_overview`, `next_day_suggestion`,
+  `muscle_week_vs_reference`.
 
 ### LLM backend
-Configurable via `LLM_BACKEND` flag in llm.py.
-- "claude" — Anthropic API, claude-sonnet-4-20250514, uses system parameter
+Default from the `LLM_BACKEND` flag in llm.py; settings.json (Profilo > Dati) can
+override backend and model names (`get_backend_info()`).
+- "claude" — Anthropic API (`CLAUDE_MODEL`), uses system parameter; the API key stays
+  in the ANTHROPIC_API_KEY env var, never in settings
 - "ollama" — local Ollama via the `ollama` Python client, system message in messages array
-Both backends receive the same system prompt and user message structure.
+Both backends receive the same system prompt and user message structure, via
+`call_llm` or `stream_llm` (the Coach page streams). `llm_status()` checks reachability.
 The prompt always ends with a Dodgeball quote. This is load-bearing for morale.
 
 ### LLM session context format
@@ -164,26 +243,43 @@ the standard portion display, then the final set is appended:
 - unknown set types: appended as `[set_type]`
 
 ### AI coaching modes (llm.py)
-Four focus modes, each with a full paragraph of instructions:
+Four focus modes, each with a full paragraph of instructions, plus a free question:
 - general — patterns, consistency, RTV distribution vs. goal
 - balance — structural vs. recent muscle imbalances, one corrective action
 - progression — per-exercise trend analysis, AMRAP reps_actual as progression signal
 - next_session — concrete next session plan with specific load suggestions
+- question — the athlete's own question, answered with the same data context
+`build_analysis_prompt()` also adds the period's sport activities (with sRPE load)
+and session duration/RPE when present.
 
 ### ExRx enrichment
-In the Profilo tab, users paste ExRx URLs for individual exercises. The app
+In Profilo > Esercizi, users paste ExRx URLs for individual exercises. The app
 fetches the page and calls the LLM to extract muscle weights into the exercises.json
 muscles dict, setting source: "exrx". HTTP requests use browser-like headers
 to avoid bot detection.
 
+## Testing and demo data
+- `python -m pytest tests -q -p no:cacheprovider` (golden tests pin the RTV/e1RM numbers)
+- Never run or test against the real data/: generate a synthetic dataset with
+  `python scripts/make_demo_data.py --out <dir>` and set `GYM_DATA_DIR=<dir>` for
+  `streamlit run app.py`, AppTest or screenshots
+- Pages are tested through app.py: `AppTest.from_file("app.py")`, `at.run()`, then
+  `conftest.open_page(at, "views/<page>.py").run()`. Plain `at.switch_page` hashes the
+  file name, but pages are registered under Italian url_paths (`allenamento`,
+  `analisi`, `profilo`), so it silently keeps running Oggi.
+- tests/test_pages_smoke.py renders every page on demo data and on an empty folder.
+- The Streamlit server does not reload modules outside the page scripts (ui.py,
+  metrics.py…) on save: restart it after changing them.
+
 ## Rules
-- Write all code and docstrings in English
+- Write all code and docstrings in English; all UI text in Italian
 - Never modify or read anything in data/ — personal training data, gitignored
 - Never modify config files that contain API keys or credentials
 - Do not push sensitive data, keys, or personal preferences to git
 - When adding features, follow existing module separation:
-  UI logic → app.py, data I/O → data_manager.py, metrics → metrics.py, LLM → llm.py
+  UI → views/*.py (shared visuals in ui.py, shell in app.py), data I/O →
+  data_manager.py / library.py, metrics → metrics.py, LLM → llm.py
 - Never add a column to the session schema without updating load_sessions() defaults
 - exercises.json is the source of truth for exercise metadata — config.py hardcoded
   dicts are fallback only; JSON wins on conflict
-- Ask before restructuring the tab layout or card layout
+- Ask before restructuring the page navigation or the exercise card layout

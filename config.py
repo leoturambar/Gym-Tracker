@@ -2,6 +2,8 @@ import copy
 import json
 import os
 
+from paths import data_path
+
 # Gruppi muscolari
 MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Core', 'Femorali', 'Schiena', 'Bicipiti']
 
@@ -125,7 +127,10 @@ TIMED_REFERENCE = 120
 
 # ── Exercise metadata store (populated from data/exercises.json) ──────────────
 
-_EXERCISES_PATH = 'data/exercises.json'
+def _exercises_path() -> str:
+    """Absolute path of exercises.json in the active data folder (resolved per call)."""
+    return data_path('exercises.json')
+
 
 _EXERCISE_META: dict = {}
 
@@ -157,9 +162,10 @@ def get_exercise_meta(name: str) -> dict:
 
 def _load_exercise_records() -> list:
     """Read the exercise list from exercises.json (flat-array or dict format)."""
-    if not os.path.exists(_EXERCISES_PATH):
+    path = _exercises_path()
+    if not os.path.exists(path):
         return []
-    with open(_EXERCISES_PATH, 'r', encoding='utf-8') as f:
+    with open(path, 'r', encoding='utf-8') as f:
         data = json.load(f)
     if isinstance(data, dict):
         data = data.get('exercises', [])
@@ -186,7 +192,7 @@ def reload_exercises():
     try:
         records = _load_exercise_records()
     except Exception as e:
-        print(f"[config] Warning: could not load {_EXERCISES_PATH} — {e}")
+        print(f"[config] Warning: could not load {_exercises_path()} — {e}")
         return
 
     for ex in records:
@@ -247,3 +253,126 @@ def reload_exercises():
 
 
 reload_exercises()
+
+
+def __getattr__(name):
+    # Backward compatibility: `config._EXERCISES_PATH` resolves to the active data folder
+    if name == '_EXERCISES_PATH':
+        return _exercises_path()
+    raise AttributeError(f"module 'config' has no attribute {name!r}")
+
+
+# ── Sports catalog (activities other than gym sessions) ──────────────────────
+#
+# pace: how speed is shown for the sport
+#   'min_km'   → minutes per km      ('5:12 /km')
+#   'min_100m' → minutes per 100 m   ('1:55 /100m')
+#   'min_500m' → minutes per 500 m   ('2:05 /500m', rowing)
+#   'kmh'      → km per hour         ('27,4 km/h')
+#   None       → no pace (time-based sports)
+
+SPORTS = [
+    {'id': 'corsa',         'label': 'Corsa',              'icon': ':material/directions_run:',
+     'has_distance': True,  'has_elevation': True,  'pace': 'min_km'},
+    {'id': 'ciclismo',      'label': 'Ciclismo',           'icon': ':material/directions_bike:',
+     'has_distance': True,  'has_elevation': True,  'pace': 'kmh'},
+    {'id': 'nuoto',         'label': 'Nuoto',              'icon': ':material/pool:',
+     'has_distance': True,  'has_elevation': False, 'pace': 'min_100m'},
+    {'id': 'camminata',     'label': 'Camminata',          'icon': ':material/directions_walk:',
+     'has_distance': True,  'has_elevation': True,  'pace': 'min_km'},
+    {'id': 'escursionismo', 'label': 'Escursionismo',      'icon': ':material/hiking:',
+     'has_distance': True,  'has_elevation': True,  'pace': 'min_km'},
+    {'id': 'calcio',        'label': 'Calcio',             'icon': ':material/sports_soccer:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'padel',         'label': 'Padel',              'icon': ':material/sports_tennis:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'tennis',        'label': 'Tennis',             'icon': ':material/sports_tennis:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'basket',        'label': 'Basket',             'icon': ':material/sports_basketball:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'pallavolo',     'label': 'Pallavolo',          'icon': ':material/sports_volleyball:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'arrampicata',   'label': 'Arrampicata',        'icon': ':material/landscape:',
+     'has_distance': False, 'has_elevation': True,  'pace': None},
+    {'id': 'yoga',          'label': 'Yoga',               'icon': ':material/self_improvement:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'arti_marziali', 'label': 'Arti marziali',      'icon': ':material/sports_martial_arts:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'vogatore',      'label': 'Vogatore',           'icon': ':material/rowing:',
+     'has_distance': True,  'has_elevation': False, 'pace': 'min_500m'},
+    {'id': 'sci',           'label': 'Sci',                'icon': ':material/downhill_skiing:',
+     'has_distance': True,  'has_elevation': True,  'pace': None},
+    {'id': 'hiit',          'label': 'HIIT / Funzionale',  'icon': ':material/local_fire_department:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'mobilita',      'label': 'Mobilità / Stretching', 'icon': ':material/accessibility_new:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+    {'id': 'altro',         'label': 'Altro',              'icon': ':material/sports:',
+     'has_distance': False, 'has_elevation': False, 'pace': None},
+]
+
+PACE_KINDS = ('min_km', 'min_100m', 'min_500m', 'kmh')
+DEFAULT_SPORT_ICON = ':material/sports:'
+
+# Post-activity feeling, 1–5 (activities.csv `feeling` column)
+FEELING_LABELS = {1: 'Pessima', 2: 'Scarsa', 3: 'Normale', 4: 'Buona', 5: 'Ottima'}
+
+
+def _slug(text: str) -> str:
+    """Lowercase ASCII-ish id for a custom sport label ('Sci di fondo' → 'sci_di_fondo')."""
+    import re
+    import unicodedata
+    t = unicodedata.normalize('NFKD', str(text)).encode('ascii', 'ignore').decode()
+    t = re.sub(r'[^a-zA-Z0-9]+', '_', t).strip('_').lower()
+    return t or 'sport'
+
+
+def _normalize_sport(raw) -> dict | None:
+    """Turn a custom-sport entry (dict or plain label string) into a full sport dict."""
+    if isinstance(raw, str):
+        raw = {'label': raw}
+    if not isinstance(raw, dict):
+        return None
+    label = str(raw.get('label') or raw.get('id') or '').strip()
+    if not label:
+        return None
+    pace = raw.get('pace')
+    return {
+        'id':            str(raw.get('id') or _slug(label)),
+        'label':         label,
+        'icon':          raw.get('icon') or DEFAULT_SPORT_ICON,
+        'has_distance':  bool(raw.get('has_distance', pace is not None)),
+        'has_elevation': bool(raw.get('has_elevation', False)),
+        'pace':          pace if pace in PACE_KINDS else None,
+        'custom':        True,
+    }
+
+
+def get_sports() -> list[dict]:
+    """
+    Built-in SPORTS plus the custom sports saved in settings.json
+    (settings['custom_sports']: list of dicts or plain labels).
+    Custom sports never override a built-in id; each dict gets 'custom' True/False.
+    """
+    sports = [dict(s, custom=False) for s in SPORTS]
+    try:
+        from data_manager import load_settings
+        custom = load_settings().get('custom_sports') or []
+    except Exception:
+        custom = []
+    seen = {s['id'] for s in sports}
+    for raw in custom:
+        s = _normalize_sport(raw)
+        if s and s['id'] not in seen:
+            sports.append(s)
+            seen.add(s['id'])
+    return sports
+
+
+def get_sport(sport_id: str, sports: list[dict] | None = None) -> dict:
+    """Sport dict for an id; unknown ids get a generic entry labelled with the id."""
+    for s in (sports if sports is not None else get_sports()):
+        if s['id'] == sport_id:
+            return s
+    label = str(sport_id or 'Altro').replace('_', ' ').strip().capitalize() or 'Altro'
+    return {'id': sport_id, 'label': label, 'icon': DEFAULT_SPORT_ICON,
+            'has_distance': False, 'has_elevation': False, 'pace': None, 'custom': True}

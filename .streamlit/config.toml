@@ -1,0 +1,52 @@
+# Gym Tracker theme. Custom CSS lives in ui.inject_css(); keep the two in sync
+# (accent, surfaces, borders, text colours are mirrored in ui._LIGHT / ui._DARK).
+
+[theme]
+# Inter from Google Fonts; Streamlit appends a sans-serif fallback automatically.
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap"
+headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400..800&display=swap"
+headingFontSizes = ["2.1rem", "1.6rem", "1.3rem", "1.1rem", "1rem", "0.9rem"]
+headingFontWeights = [700, 600, 600, 600, 600, 600]
+baseRadius = "0.625rem"
+buttonRadius = "0.625rem"
+showWidgetBorder = true
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 600
+# Status colours (good / warning / serious / critical) — same in both modes.
+greenColor = "#0aac23"
+yellowColor = "#fbb315"
+orangeColor = "#f18a59"
+redColor = "#dc3c3d"
+# chartCategoricalColors is a [theme]-only option (no per-mode variant in Streamlit):
+# light palette here; ui.style_fig() sets the per-mode colorway on every Plotly chart.
+chartCategoricalColors = ["#257de0", "#f47230", "#00b894", "#f2a600",
+                          "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
+
+[theme.light]
+primaryColor = "#d9480f"
+backgroundColor = "#f6f6f4"
+secondaryBackgroundColor = "#eeeeea"
+textColor = "#16161a"
+borderColor = "#e3e3de"
+dataframeHeaderBackgroundColor = "#f1f1ed"
+blueColor = "#257de0"
+violetColor = "#6a4ce2"
+
+[theme.dark]
+primaryColor = "#ff6b35"
+backgroundColor = "#0c0c0e"
+secondaryBackgroundColor = "#1d1d21"
+textColor = "#f2f2f3"
+borderColor = "#2a2a30"
+dataframeHeaderBackgroundColor = "#151518"
+blueColor = "#338ced"
+violetColor = "#9887ef"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[server]
+enableStaticServing = true

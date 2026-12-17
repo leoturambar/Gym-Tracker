@@ -8,10 +8,21 @@ import pandas as pd
 
 from config import DAYS, get_exercise_meta
 from data_manager import SESSIONS_COLS
+from paths import data_path
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-_HEVY_MAP_FILE = 'data/hevy_exercise_map.json'
+
+def _hevy_map_file() -> str:
+    """Path of hevy_exercise_map.json in the active data folder (resolved per call)."""
+    return data_path('hevy_exercise_map.json')
+
+
+def __getattr__(name):
+    # Backward compatibility: `hevy_importer._HEVY_MAP_FILE`
+    if name == '_HEVY_MAP_FILE':
+        return _hevy_map_file()
+    raise AttributeError(f"module 'hevy_importer' has no attribute {name!r}")
 
 _ITALIAN_MONTHS = {
     'gen': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'mag': 5, 'giu': 6,
@@ -92,17 +103,18 @@ DEFAULT_EXERCISE_MAP = {
 # ── Exercise map I/O ──────────────────────────────────────────────────────────
 
 def load_exercise_map() -> dict:
-    """Load exercise name mapping from data/ or return DEFAULT, saving it first."""
-    if os.path.exists(_HEVY_MAP_FILE):
-        with open(_HEVY_MAP_FILE, 'r', encoding='utf-8') as f:
+    """Load the exercise name mapping from the data folder, or a copy of DEFAULT.
+    Reading never writes: the file is created the first time a mapping is saved."""
+    if os.path.exists(_hevy_map_file()):
+        with open(_hevy_map_file(), 'r', encoding='utf-8') as f:
             return json.load(f)
-    save_exercise_map(DEFAULT_EXERCISE_MAP)
     return dict(DEFAULT_EXERCISE_MAP)
 
 
 def save_exercise_map(mapping: dict):
-    """Save exercise name mapping to data/hevy_exercise_map.json."""
-    with open(_HEVY_MAP_FILE, 'w', encoding='utf-8') as f:
+    """Save exercise name mapping to hevy_exercise_map.json in the data folder."""
+    os.makedirs(os.path.dirname(_hevy_map_file()), exist_ok=True)
+    with open(_hevy_map_file(), 'w', encoding='utf-8') as f:
         json.dump(mapping, f, ensure_ascii=False, indent=2)
 
 
@@ -194,12 +206,30 @@ def _resolve_app_name(hevy_name: str, exercise_map: dict, day_id_str: str) -> st
     return mapped
 
 
+def _workout_duration_min(grp: pd.DataFrame, start: datetime) -> float | None:
+    """Workout length in minutes from the end_time column, None if missing or implausible."""
+    if 'end_time' not in grp.columns:
+        return None
+    for raw in grp['end_time'].tolist():
+        if pd.isna(raw) or str(raw).strip() in ('', 'nan'):
+            continue
+        try:
+            end = _parse_hevy_date(raw)
+        except (ValueError, IndexError):
+            continue
+        minutes = (end - start).total_seconds() / 60.0
+        if 0 < minutes < 24 * 60:
+            return float(round(minutes))
+    return None
+
+
 def group_into_sessions(df: pd.DataFrame) -> list[dict]:
     """
     Group a parsed Hevy DataFrame into session dicts.
 
     Each session dict:
-      {session_id, date, datetime, day_id, title, notes, exercises}
+      {session_id, date, datetime, day_id, title, notes, duration_min, exercises}
+    duration_min comes from end_time - start_time (None when unavailable).
     Each exercise entry (one per Hevy set row):
       {hevy_name, app_name, set_index, set_type, weight, reps, duration_seconds, is_warmup}
     """
@@ -211,6 +241,7 @@ def group_into_sessions(df: pd.DataFrame) -> list[dict]:
         day_id_str = _extract_day_id(str(title)) or UNASSIGNED_DAY_ID
         session_id = int(dt.timestamp())
         date_str = dt.strftime('%Y-%m-%d')
+        duration_min = _workout_duration_min(grp, dt)
 
         # First non-null note value for the workout
         notes = ''
@@ -277,6 +308,7 @@ def group_into_sessions(df: pd.DataFrame) -> list[dict]:
             'day_id':     day_id_str,
             'title':      str(title),
             'notes':      notes,
+            'duration_min': duration_min,
             'exercises':  exercises,
         })
 
@@ -453,6 +485,8 @@ def sessions_to_csv_rows(new_sessions: list, exercise_map: dict) -> pd.DataFrame
                 'reps_drop':   ex['reps_drop'],
                 'skipped':     False,
                 'note':        session['notes'],
+                'duration_min': session.get('duration_min'),
+                'rpe':         None,
             })
 
     if not rows:
