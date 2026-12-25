@@ -141,8 +141,8 @@ def _records_block(ctx: Ctx, rec: pd.DataFrame, prs: pd.Series) -> None:
         })
     st.caption(f"Record = miglior 1RM stimato (Epley; include AMRAP e serie finali più pesanti). "
                f"«Fermo» = {STALL_SESSIONS} o più sessioni senza superarlo. Per gli esercizi con "
-               "zavorra o assistenza il 1RM include il peso corporeo. Seleziona una riga per "
-               "aprire l'esercizio qui sotto.")
+               "zavorra o assistenza il 1RM include la quota di peso corporeo che muovi. "
+               "Seleziona una riga per aprire l'esercizio qui sotto.")
 
 
 def _exercise_options(df: pd.DataFrame, rec: pd.DataFrame) -> list:
@@ -216,7 +216,7 @@ def _exercise_view(ctx: Ctx, rec: pd.DataFrame, prs: pd.Series) -> None:
                       else None,
                       "delta_tone": "good" if de > 0 else "bad" if de < 0 else "neutral",
                       "help": "Epley: carico × (1 + ripetizioni / 30)"
-                              + (" · include il peso corporeo" if is_bw else "")})
+                              + (" · include la quota di peso corporeo mossa" if is_bw else "")})
     else:
         tiles.append({"label": "1RM stimato", "value": None, "icon": "speed",
                       "sub": "serve il peso corporeo" if is_bw else None})

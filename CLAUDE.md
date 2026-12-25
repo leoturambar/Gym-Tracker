@@ -82,10 +82,19 @@ dropped entirely. UI text is Italian (decimal comma via `ui.fmt_num`), code Engl
 The core metric. Implemented in metrics.py. Formula by exercise type:
 - weighted: `(load / (coeff × bodyweight)) × (reps / 10) × sets` — coeff is the
   optional per-exercise `reference_bw_coefficient` (default 1.0)
-- bodyweight: `1.0 × (reps / 10) × sets`
-- weighted_bw: `((bodyweight + added_weight) / bodyweight) × (reps / 10) × sets`
-- timed: `duration / 120` (120s reference, sets not applied)
+- bodyweight: `fraction × (reps / 10) × sets`
+- weighted_bw: `((fraction × bodyweight + added_weight) / bodyweight) × (reps / 10) × sets`
+  (never below 0)
+- timed: `seconds per set / 120 × sets`. Timed rows are always logged with `reps = 0`; a
+  timed row with reps > 0 predates the sets column (its 4×10 is a backfill) and counts 1 set
 - excluded: always 0.0
+
+`fraction` is the share of bodyweight the exercise really moves
+(`config.get_bodyweight_fraction`): 1.0 for dips and pull-ups, `BODYWEIGHT_FRACTION` in
+config.py for core work (e.g. Russian twists 0.15), `CORE_BODYWEIGHT_FRACTION` for any
+unlisted exercise that is at least 50% core. These are biomechanical estimates and live in
+the code, not in exercises.json. Without them light core work outscored a chest press.
+Tonnage (`entry_volume_kg`) and `session_e1rm` use the same fraction.
 
 For AMRAP set type: `sets` includes the AMRAP set; formula is `(sets-1)` standard
 sets + 1 set at `reps_actual`. The final AMRAP set is within the `sets` count, not
@@ -98,11 +107,14 @@ base sets + 1 set at `value2 × reps`. Falls back to standard when value2 is mis
 
 Muscle contribution is fractional, not binary. Each exercise has a `muscles`
 dict in exercises.json mapping muscle group → weight (summing to 1.0).
-RTV is multiplied by these weights when accumulating per-muscle scores.
+RTV is multiplied by these weights when accumulating per-muscle scores; `muscle_split`
+rescales weights that do not sum to 1.
 
 Period comparison scores are normalized by calendar weeks (RTV per week),
 not session count — this makes different period lengths directly comparable
-and scales correctly with the reference athlete.
+and scales correctly with the reference athlete. `metrics.period_weeks(period, df)` is the
+single source for the weeks (Analisi and Coach): weeks before the first logged session are
+not counted, minimum 1 week.
 
 Do not simplify or replace RTV without explicit instruction.
 
@@ -124,14 +136,20 @@ RTV per muscle.
 `reference_load` is the representative load (kg or seconds) for a 75 kg reference
 athlete. Used by `get_reference_rtv_weekly()` to auto-compute the reference athlete
 benchmark without any hardcoded per-muscle values. Set to 0 for bodyweight/excluded
-exercises and for weighted_bw exercises where 0 added weight is the reference point.
+exercises and for weighted_bw exercises where 0 added weight is the reference point; when
+it is 0 or missing, weighted_bw exercises in `config.REFERENCE_ADDED_LOAD` use that added
+weight, and weighted/timed ones use the exercise's `default` load (neutral comparison).
 
 ### Reference athlete
-Auto-computed by `get_reference_rtv_weekly()` in metrics.py. Uses `reference_load`
-at 75 kg bodyweight, 4 sets, 10 reps, and `day_ids` to derive session frequency
-(exercises appearing in more days contribute proportionally more). Returns weekly
-RTV per muscle in Italian muscle names. There is no hardcoded `REFERENCE_ATHLETE`
-in config.py — the JSON is the single source of truth.
+Auto-computed by `get_reference_rtv_weekly()` in metrics.py: a 75 kg intermediate athlete
+following the same routine (`library.get_effective_days()`: visible days, built-in and
+custom) 4 times a week, at `reference_load`, with the sets and reps set on each exercise
+(4×10 when not set) and at least `REFERENCE_BODYWEIGHT_REPS` on pure bodyweight exercises,
+where a stronger athlete can only do more reps. It calls `compute_rtv` and `muscle_split`,
+so athlete and reference always share one formula. Returns weekly RTV per muscle in Italian
+muscle names. There is no hardcoded `REFERENCE_ATHLETE` in config.py.
+Because it follows the athlete's own routine, compare muscles by % of reference: raw RTV
+differs between groups by design.
 
 ### Routine sync on save
 When a new session is saved with "Aggiorna la scheda" on, views/workout.py calls
@@ -205,7 +223,7 @@ Never add new columns without updating load_sessions() defaults.
 Never used inside RTV calculations.
 `session_e1rm(row)` takes the best e1RM of a logged row: base load × reps, AMRAP
 final set × reps_actual, drop_inverse up-set, fixed_plus final set (drop part
-ignored). weighted_bw uses total load (bodyweight + added).
+ignored). weighted_bw uses total load (share of bodyweight moved + added).
 `exercise_records(df)` returns per-exercise max load, best e1RM, PR date and
 `since_pr` (sessions since the last new best); `>= STALL_SESSIONS` (3) = stalled.
 
@@ -241,6 +259,11 @@ the standard portion display, then the final set is appended:
 - drop_inverse: `{load} kg × {base_sets}×{reps} + {value2} kg × {up_reps} reps → drop {value_drop} kg × {reps_drop} reps`
 - fixed_plus: `{load} kg × {base_sets}×{reps} + {value2} kg (final)`
 - unknown set types: appended as `[set_type]`
+- timed: `{sets}×{seconds}s`; bodyweight work with a fraction below 1 gets
+  `(moves ~15% of BW)`
+`build_muscle_summary()` gives RTV per week and % of the reference athlete for each muscle,
+plus the weekly change vs the previous period. Never send scores normalised to the top
+muscle: the model reads them as overtraining of that muscle.
 
 ### AI coaching modes (llm.py)
 Four focus modes, each with a full paragraph of instructions, plus a free question:

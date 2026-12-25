@@ -14,7 +14,7 @@ import streamlit as st
 import ui
 from config import MUSCLES
 from metrics import (compute_muscle_scores, entry_volume_kg, filter_by_period,
-                     get_reference_rtv_weekly, weekly_muscle_rtv)
+                     get_reference_rtv_weekly, period_weeks, weekly_muscle_rtv)
 from views.analysis_common import (Ctx, bodyweight_warning, coach_button, fmt_change,
                                    insight, it_table, keep, legend_below,
                                    num_fmt, pct_change, range_text, remember, week_labels)
@@ -24,24 +24,7 @@ _PERIODS = {"week": "7 giorni", "month": "Mese", "year": "Anno"}
 _ALL = "Tutti"
 
 
-# ── Period maths (exact port of the old app) ─────────────────────────────────
-
-def period_weeks(period: str, today: pd.Timestamp) -> tuple[float, float]:
-    """Calendar weeks covered by the current and previous period (min 1/7)."""
-    if period == "week":
-        return 1.0, 1.0
-    if period == "month":
-        start_cur = today.replace(day=1)
-        cur = max(((today - start_cur).days + 1) / 7.0, 1 / 7)
-        start_prev = (start_cur - pd.Timedelta(days=1)).replace(day=1)
-        prev = max((start_cur - start_prev).days / 7.0, 1 / 7)
-        return cur, prev
-    start_cur = today.replace(month=1, day=1)
-    cur = max(((today - start_cur).days + 1) / 7.0, 1 / 7)
-    start_prev = start_cur.replace(year=start_cur.year - 1)
-    prev = max((start_cur - start_prev).days / 7.0, 1 / 7)
-    return cur, prev
-
+# ── Period labels ──────────────────────────────────────────────────────────────
 
 def period_info(period: str, today: pd.Timestamp) -> dict:
     """Labels and date ranges of the current / previous period (same bounds as
@@ -166,24 +149,26 @@ def render_muscles(ctx: Ctx) -> None:
     period = c2.segmented_control("Periodo", list(_PERIODS), format_func=_PERIODS.get,
                                   key="an_period", required=True) or "week"
     remember("an_period")
-    keep("an_ref", False)
+    # Scores are per week, so the weekly reference applies to every period as is.
+    ref = get_reference_rtv_weekly()
+    can_compare = metric == "rtv" and ctx.has_bw and sum(ref.values()) > 0
+    keep("an_ref", True)
     show_ref = c3.toggle("Confronta con il riferimento", key="an_ref",
-                         disabled=(metric != "rtv"),
-                         help="Atleta di riferimento di 75 kg: disponibile solo con la metrica RTV.")
+                         disabled=not can_compare,
+                         help="Atleta di riferimento di 75 kg: disponibile solo con la metrica RTV e "
+                              "il peso corporeo registrato.")
     remember("an_ref")
-    show_ref = bool(show_ref) and metric == "rtv"
+    show_ref = bool(show_ref) and can_compare
 
     if metric == "rtv" and not ctx.has_bw:
         bodyweight_warning()
 
     today = ctx.today
     info = period_info(period, today)
-    cur_w, prev_w = period_weeks(period, today)
+    cur_w, prev_w = period_weeks(period, df, today)
     df_cur, df_prev = filter_by_period(df, period)
     a = compute_muscle_scores(df_cur, metric, period_weeks=cur_w)
     b = compute_muscle_scores(df_prev, metric, period_weeks=prev_w)
-    # Scores are per week, so the weekly reference applies to every period as is.
-    ref = get_reference_rtv_weekly()
     unit = "RTV/sett." if metric == "rtv" else "esercizi/sett."
 
     lines, tone = _muscle_insights(metric, a, b, ref, info, ctx.has_bw)
@@ -208,7 +193,7 @@ def render_muscles(ctx: Ctx) -> None:
                     "right_text": ui.fmt_pct(pcts[m]) if pcts[m] is not None
                     else "nessun riferimento"} for m in order])
                 st.caption("La tacca segna il 100%: il volume settimanale dell'atleta di "
-                           "riferimento (75 kg, 4 serie da 10 sui giorni della tua scheda).")
+                           "riferimento (75 kg, livello intermedio, sulla tua stessa scheda).")
             else:
                 vmax = max(list(a.values()) + list(b.values())) or 1.0
                 order = sorted(MUSCLES, key=lambda m: -a[m])
@@ -397,5 +382,6 @@ def render_trend(ctx: Ctx) -> None:
                               f"{ui.fmt_num(avg, 0)} kg")
             fig.update_yaxes(title="kg")
             ui.plot(fig, key="an_trend_vol_fig")
-    st.caption("Tonnellaggio = carico × ripetizioni degli esercizi con pesi (con zavorra conta "
-               "anche il peso corporeo). Le medie escludono la settimana in corso.")
+    st.caption("Tonnellaggio = carico × ripetizioni degli esercizi con pesi (a corpo libero "
+               "con zavorra conta anche la quota di peso corporeo che muovi). Le medie "
+               "escludono la settimana in corso.")

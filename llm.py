@@ -6,7 +6,7 @@ import pandas as pd
 import requests
 
 from data_manager import get_bodyweight_on
-from config import MUSCLES, EX_MUSCLES, get_exercise_meta
+from config import MUSCLES, EX_MUSCLES, get_bodyweight_fraction, get_exercise_meta
 
 # ── LLM backend selection ─────────────────────────────────────────────────────
 # Change this flag to switch between Claude and Ollama (default; settings.json
@@ -269,7 +269,9 @@ def _format_exercise_line(row, bw: float) -> str | None:
     reps_drop   = int(rd_raw) if rd_raw is not None else None
 
     if row['type'] == 'timed':
-        return f"  - {name}: {int(row['value'])}s"
+        # reps > 0: row older than the sets column, its sets are only a backfill
+        prefix = f"{sets}×" if sets > 1 and not int(_safe_get(row, 'reps', 0)) else ''
+        return f"  - {name}: {prefix}{int(row['value'])}s"
 
     load    = row['value']
     ex_type = row['type']
@@ -299,6 +301,11 @@ def _format_exercise_line(row, bw: float) -> str | None:
         label += f" + {_fmt_kg(value2)} kg (final)"
     elif set_type not in ('standard', 'none', ''):
         label += f" [{set_type}]"
+
+    if ex_type in ('bodyweight', 'weighted_bw'):
+        fraction = get_bodyweight_fraction(name)
+        if fraction < 1:
+            label += f" (moves ~{fraction:.0%} of BW)"
 
     if ex_type == 'weighted' and bw:
         meta = get_exercise_meta(name)
@@ -370,24 +377,40 @@ def build_session_summary(df: pd.DataFrame, n_sessions: int = 10) -> str:
     return '\n'.join(lines)
 
 
-def build_muscle_summary(df_current, df_previous=None) -> str:
-    """Build text with muscle load distribution and period comparison."""
-    from metrics import compute_muscle_scores, normalize_scores
+def build_muscle_summary(df_current, df_previous=None, weeks=None) -> str:
+    """
+    Weekly RTV per muscle, compared with the reference athlete and with the
+    previous period. weeks: (current, previous) calendar weeks covered, from
+    metrics.period_weeks; the span of each DataFrame when missing.
+    """
+    from metrics import compute_muscle_scores, get_reference_rtv_weekly, period_weeks
 
-    scores_cur = normalize_scores(compute_muscle_scores(df_current, 'rtv'))
+    if weeks is None:
+        weeks = tuple(period_weeks('all', d, None if d is None or d.empty else d['date'].max())[0]
+                      for d in (df_current, df_previous))
+    cur = compute_muscle_scores(df_current, 'rtv', weeks[0])
+    ref = get_reference_rtv_weekly()
+    has_ref = sum(ref.values()) > 0
 
-    lines = ["\nMuscle load distribution (normalised 0-1):"]
+    lines = [f"\nWeekly muscle load (RTV per week, averaged over {weeks[0]:.1f} weeks):"]
+    if has_ref:
+        lines += ["The reference is a 75 kg intermediate athlete following this same routine in full.",
+                  "Compare muscle groups by % of reference, not by raw RTV: the routine gives each",
+                  "group a different amount of work. RTV measures training volume, not strength."]
     for m in MUSCLES:
-        bar = '█' * int(scores_cur.get(m, 0) * 10)
-        lines.append(f"  {m:<15} {scores_cur.get(m, 0):.2f}  {bar}")
+        line = f"  {m:<15} {cur[m]:.1f}"
+        if ref[m] > 0:
+            line += f" | reference {ref[m]:.1f} | {cur[m] / ref[m]:.0%} of reference"
+        lines.append(line)
 
     if df_previous is not None and not df_previous.empty:
-        scores_prev = normalize_scores(compute_muscle_scores(df_previous, 'rtv'))
-        lines.append("\nChange vs previous period:")
+        prev = compute_muscle_scores(df_previous, 'rtv', weeks[1])
+        lines.append(f"\nChange vs previous period (RTV per week, previous: {weeks[1]:.1f} weeks):")
         for m in MUSCLES:
-            delta = scores_cur.get(m, 0) - scores_prev.get(m, 0)
-            arrow = '▲' if delta > 0.05 else ('▼' if delta < -0.05 else '=')
-            lines.append(f"  {m:<15} {arrow} {delta:+.2f}")
+            delta = cur[m] - prev[m]
+            threshold = 0.05 * max(prev[m], cur[m])      # under 5% is noise
+            arrow = '▲' if delta > threshold else ('▼' if delta < -threshold else '=')
+            lines.append(f"  {m:<15} {arrow} {delta:+.1f} (from {prev[m]:.1f} to {cur[m]:.1f})")
 
     return '\n'.join(lines)
 
@@ -502,16 +525,17 @@ FOCUS_LABELS_IT = {
 
 def build_analysis_prompt(user_profile: dict, df_current, df_previous=None,
                           focus: str = 'general', activities=None,
-                          question: str | None = None) -> str:
+                          question: str | None = None, weeks=None) -> str:
     """
     User message for the coach: athlete profile, recent sessions, muscle
     distribution, other sports (when given) and the focus instruction.
     focus: 'general' | 'balance' | 'progression' | 'next_session' | 'question'
     ('question' needs `question`, the athlete's free question).
     user_profile keys: bodyweight, goal, memory, optional name.
+    weeks: (current, previous) weeks covered, see build_muscle_summary.
     """
     session_summary = build_session_summary(df_current)
-    muscle_summary = build_muscle_summary(df_current, df_previous)
+    muscle_summary = build_muscle_summary(df_current, df_previous, weeks)
     if focus == 'question' and question and question.strip():
         focus_instruction = _QUESTION_INSTRUCTION.format(question=question.strip())
     else:

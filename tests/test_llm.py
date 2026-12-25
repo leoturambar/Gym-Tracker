@@ -1,3 +1,4 @@
+import re
 import types
 
 import pandas as pd
@@ -19,11 +20,22 @@ def test_system_prompt_rules():
     assert llm.OLLAMA_MODEL == 'gemma4:12b-it-qat'
 
 
-def test_prompt_matches_baseline_without_new_data(demo_df, tmp_path, monkeypatch):
-    """Without activities / duration / RPE the prompt is byte-identical to the old one."""
+def _outside_muscle_block(prompt, start):
+    """(before, after) the muscle summary, without the notes added since the baseline:
+    share of bodyweight moved and sets of timed holds."""
+    head, rest = prompt.split(start)
+    head = re.sub(r' \(moves ~\d+% of BW\)', '', head)
+    head = re.sub(r': \d+×(\d+s)$', r': \1', head, flags=re.M)
+    return head, rest[rest.index('ANALYSIS FOCUS:'):]
+
+
+def test_prompt_matches_baseline_outside_muscle_block(demo_df, tmp_path, monkeypatch):
+    """Without activities / duration / RPE only the muscle comparison differs from the old one."""
     import llm
     import metrics
     old_llm = _load_from_git('llm.py', 'old_llm_baseline', tmp_path)
+    # removed since, still imported by the baseline (only for the muscle block)
+    monkeypatch.setattr(metrics, 'normalize_scores', lambda scores: scores, raising=False)
     captured = {}
     monkeypatch.setattr(old_llm, 'call_llm', lambda prompt, system_prompt=None:
                         captured.setdefault('p', prompt))
@@ -34,7 +46,33 @@ def test_prompt_matches_baseline_without_new_data(demo_df, tmp_path, monkeypatch
     for focus in ('general', 'balance', 'progression', 'next_session'):
         captured.clear()
         old_llm.get_llm_analysis(_profile(), cur, prev, focus)
-        assert llm.build_analysis_prompt(_profile(), cur, prev, focus) == captured['p']
+        new = llm.build_analysis_prompt(_profile(), cur, prev, focus)
+        assert _outside_muscle_block(new, 'Weekly muscle load') == \
+            _outside_muscle_block(captured['p'], 'Muscle load distribution')
+
+
+def test_muscle_summary_compares_with_reference(demo_df):
+    """The coach sees RTV per week, the % of reference and the weekly change."""
+    import llm
+    import metrics
+    cur, prev = metrics.filter_by_period(demo_df, 'all')[0], demo_df[demo_df['date'] < '2026-06-01']
+    text = llm.build_muscle_summary(cur, prev, (10.0, 5.0))
+    core = metrics.compute_muscle_scores(cur, 'rtv', 10.0)['Core']
+    core_prev = metrics.compute_muscle_scores(prev, 'rtv', 5.0)['Core']
+    ref = metrics.get_reference_rtv_weekly()['Core']
+    line = next(ln for ln in text.splitlines() if ln.strip().startswith('Core'))
+    assert line.split() == ['Core', f'{core:.1f}', '|', 'reference', f'{ref:.1f}', '|',
+                            f'{core / ref:.0%}', 'of', 'reference']
+    assert f'(from {core_prev:.1f} to {core:.1f})' in text
+    assert 'averaged over 10.0 weeks' in text and 'previous: 5.0 weeks' in text
+
+
+def test_muscle_summary_without_library_or_sessions(data_dir):
+    import data_manager as dm
+    import llm
+    empty = pd.DataFrame(columns=dm.SESSIONS_COLS)
+    text = llm.build_muscle_summary(empty, None)
+    assert 'reference' not in text and 'Change vs' not in text
 
 
 def test_prompt_with_activities_effort_and_question(demo_dir, demo_df):

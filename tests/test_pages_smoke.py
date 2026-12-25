@@ -50,3 +50,18 @@ def test_page_renders_on_empty_folder(data_dir, no_llm, page, title):
     at = _render(page)
     if title:
         assert f'aria-level="1">{title}<' in _html_text(at)
+
+
+def test_analysis_compares_with_reference_by_default(demo_dir):
+    """The % of reference is on when Analisi opens, off when there is no bodyweight."""
+    from streamlit.testing.v1 import AppTest
+    for has_bw in (True, False):
+        if not has_bw:
+            (demo_dir / 'bodyweight.csv').unlink()
+        at = AppTest.from_file('app.py', default_timeout=60)
+        at.run()
+        open_page(at, 'views/analysis.py').run()
+        assert not at.exception
+        assert at.toggle(key='an_ref').value is True
+        assert at.toggle(key='an_ref').disabled is not has_bw
+        assert any('% del riferimento' in m.value for m in at.markdown) is has_bw

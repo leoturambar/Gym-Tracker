@@ -230,7 +230,8 @@ else:
     q = question.strip() if focus == "question" else ""
     prompt = llm.build_analysis_prompt(profile, df_cur, df_prev, focus,
                                        acts_cur if len(acts_cur) else None,
-                                       question=q or None)
+                                       question=q or None,
+                                       weeks=metrics.period_weeks(period, df_all))
 
     n_sess = int(df_cur["session_id"].nunique()) if not df_cur.empty else 0
     n_acts = int(len(acts_cur))

@@ -9,8 +9,8 @@ MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Core', 'Femorali', '
 
 # Tipi di esercizio
 # weighted     → peso esterno (kg)
-# bodyweight   → solo peso corporeo, RTV = 1.0
-# weighted_bw  → peso corporeo + peso aggiunto (dips, trazioni zavorate)
+# bodyweight   → solo peso corporeo, RTV = quota di peso corporeo mossa (BODYWEIGHT_FRACTION)
+# weighted_bw  → quota di peso corporeo + peso aggiunto (dips, trazioni zavorate)
 # timed        → durata in secondi, RTV = durata / 120
 # excluded     → non contato (stretching, attivazione)
 
@@ -121,9 +121,40 @@ EX_MUSCLES = {
     'Russian twists':               ['Core'],
 }
 
-# Riferimento temporale per esercizi timed (secondi)
-# RTV = durata_effettiva / TIMED_REFERENCE
+# Riferimento temporale per esercizi timed (secondi per serie)
+# RTV = durata_serie / TIMED_REFERENCE × serie
 TIMED_REFERENCE = 120
+
+# Share of bodyweight actually moved by bodyweight / weighted_bw exercises.
+# Estimates from body-segment masses (each leg ~16%, head + arms + trunk ~65%),
+# reduced when only part of the segment travels. Dips and pull-ups move the whole
+# body, so anything not listed counts 1.0 unless it is mainly a core exercise.
+BODYWEIGHT_FRACTION = {
+    'Russian twists':                   0.15,
+    'Hanging knee raise':               0.25,
+    'Hanging leg raise':                0.35,
+    'Addominali laterali':              0.40,
+    'Addominali laterali panca romana': 0.40,
+    'Abs wheel':                        0.40,
+    'Iperestensioni lombari':           0.50,
+}
+# Unlisted (custom or renamed) exercises whose main muscle is the core
+CORE_BODYWEIGHT_FRACTION = 0.35
+
+# Minimum reps per set of the reference athlete on pure bodyweight exercises. With no
+# load to raise, a stronger athlete does more reps: at the athlete's own planned reps
+# these exercises (mostly core) would always sit near 100% of the reference.
+REFERENCE_BODYWEIGHT_REPS = 15
+
+# Weight (kg) the 75 kg reference athlete adds on weighted_bw exercises that are
+# normally done with a plate or dumbbell. Used when reference_load is 0 or missing:
+# with a small bodyweight fraction, "no added weight" would be far too low a bar.
+REFERENCE_ADDED_LOAD = {
+    'Russian twists':                   10.0,
+    'Addominali laterali':              10.0,
+    'Addominali laterali panca romana': 10.0,
+    'Iperestensioni lombari':           10.0,
+}
 
 # ── Exercise metadata store (populated from data/exercises.json) ──────────────
 
@@ -158,6 +189,20 @@ _DEFAULT_EX_MUSCLES = copy.deepcopy(EX_MUSCLES)
 def get_exercise_meta(name: str) -> dict:
     """Return the full exercises.json metadata dict for an exercise, or {} if not found."""
     return _EXERCISE_META.get(name, {})
+
+
+def get_bodyweight_fraction(name: str | None) -> float:
+    """Share of bodyweight (0-1] that a bodyweight / weighted_bw exercise moves."""
+    if not name:
+        return 1.0
+    if name in BODYWEIGHT_FRACTION:
+        return BODYWEIGHT_FRACTION[name]
+    muscles = get_exercise_meta(name).get('muscles')
+    if muscles:
+        mainly_core = float(muscles.get('core') or 0) >= 0.5
+    else:
+        mainly_core = EX_MUSCLES.get(name) == ['Core']
+    return CORE_BODYWEIGHT_FRACTION if mainly_core else 1.0
 
 
 def _load_exercise_records() -> list:

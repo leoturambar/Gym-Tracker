@@ -1,6 +1,9 @@
 import pandas as pd
-from config import MUSCLES, EX_MUSCLES, TIMED_REFERENCE, get_exercise_meta, _MUSCLE_KEY_MAP
+from config import (MUSCLES, EX_MUSCLES, REFERENCE_ADDED_LOAD, REFERENCE_BODYWEIGHT_REPS,
+                    TIMED_REFERENCE, get_bodyweight_fraction, get_exercise_meta, _MUSCLE_KEY_MAP)
 from data_manager import load_sessions, make_bodyweight_lookup
+
+REFERENCE_BODYWEIGHT = 75.0  # kg, reference athlete
 
 # ── RTV per singolo esercizio ─────────────────────────────────────────────────
 
@@ -18,9 +21,12 @@ def compute_rtv(ex_type: str, value: float, bw: float,
     Per-set formula by type:
       weighted:    (load / (coeff * bw)) × (reps / 10)  where coeff = reference_bw_coefficient
                    (coeff defaults to 1.0 when not set; RTV=1.0 means intermediate standard)
-      bodyweight:  1.0 × (reps / 10)
-      weighted_bw: ((bw + added) / bw) × (reps / 10)  (added < 0 = assisted)
-      timed:       duration / TIMED_REFERENCE  (sets not applied)
+      bodyweight:  fraction × (reps / 10)
+      weighted_bw: ((fraction × bw + added) / bw) × (reps / 10)  (added < 0 = assisted,
+                   never below 0)
+                   fraction = share of bodyweight moved (config.get_bodyweight_fraction):
+                   1.0 for dips and pull-ups, less for core work such as Russian twists
+      timed:       seconds per set / TIMED_REFERENCE
       excluded:    0.0
 
     Full entry: RTV_set × sets, except:
@@ -37,22 +43,24 @@ def compute_rtv(ex_type: str, value: float, bw: float,
     if ex_type == 'excluded':
         return 0.0
     if ex_type == 'timed':
-        return value / TIMED_REFERENCE
+        return value / TIMED_REFERENCE * sets
 
     ref_coeff = 1.0
     if ex_type == 'weighted' and exercise_name:
         c = get_exercise_meta(exercise_name).get('reference_bw_coefficient')
         if c:
             ref_coeff = float(c)
+    bw_fraction = (get_bodyweight_fraction(exercise_name)
+                   if ex_type in ('bodyweight', 'weighted_bw') else 1.0)
 
     def _single_pass(load: float, n_sets: int, n_reps: int) -> float:
         rep_factor = n_reps / 10.0
         if ex_type == 'weighted':
             return (load / (ref_coeff * bw) * rep_factor * n_sets) if bw else 0.0
         elif ex_type == 'bodyweight':
-            return 1.0 * rep_factor * n_sets
+            return bw_fraction * rep_factor * n_sets
         elif ex_type == 'weighted_bw':
-            return ((bw + load) / bw * rep_factor * n_sets) if bw else 0.0
+            return (max(0.0, bw_fraction * bw + load) / bw * rep_factor * n_sets) if bw else 0.0
         return 0.0
 
     if set_type == 'amrap' and reps_actual is not None:
@@ -89,9 +97,14 @@ def row_rtv(row) -> float:
     ra = _clean(row, 'reps_actual')
     vd = _clean(row, 'value_drop')
     rd = _clean(row, 'reps_drop')
+    sets = int(_clean(row, 'sets', 1))
+    if row['type'] == 'timed' and int(_clean(row, 'reps', 0)) > 0:
+        # Timed holds are always logged with reps = 0: reps > 0 means the row predates
+        # the sets/reps columns and its 4×10 is only load_sessions' backfill.
+        sets = 1
     return compute_rtv(
         row['type'], float(_clean(row, 'value', 0.0)), _valid_bw(row.get('bodyweight')),
-        sets=int(_clean(row, 'sets', 1)), reps=int(_clean(row, 'reps', 10)),
+        sets=sets, reps=int(_clean(row, 'reps', 10)),
         set_type=str(_clean(row, 'set_type', 'standard')),
         value2=float(v2) if v2 is not None else None,
         reps_actual=int(ra) if ra is not None else None,
@@ -105,10 +118,15 @@ def muscle_split(ex_name: str, rtv: float) -> dict:
     """
     Split an exercise RTV across muscles using the fractional weights in
     exercises.json; falls back to an equal split over EX_MUSCLES.
+    Weights that do not add up to 1 are rescaled, so an exercise never hands out
+    more (or less) than its own RTV.
     """
     out: dict = {}
     muscles_raw = get_exercise_meta(ex_name).get('muscles', {})
     if muscles_raw:
+        total = sum(muscles_raw.values())
+        if total > 0 and abs(total - 1.0) > 0.01:      # 0.01: rounding of e.g. thirds
+            rtv = rtv / total
         for eng_key, weight in muscles_raw.items():
             italian = _MUSCLE_KEY_MAP.get(eng_key)
             if italian and italian in MUSCLES:
@@ -194,84 +212,56 @@ def daily_session_counts(df: pd.DataFrame) -> pd.Series:
     return df.groupby('date')['session_id'].nunique()
 
 
+def _reference_load(ex: dict) -> float:
+    """
+    Load (kg or seconds) the reference athlete uses on a routine exercise:
+    reference_load from exercises.json, else REFERENCE_ADDED_LOAD for weighted_bw,
+    else the athlete's own default load. The last fallback is neutral: at 0 the
+    exercise would count for the athlete but not for the reference.
+    """
+    load = float(get_exercise_meta(ex['name']).get('reference_load') or 0)
+    if load:
+        return load
+    if ex['type'] == 'weighted_bw':
+        return REFERENCE_ADDED_LOAD.get(ex['name'], 0.0)
+    return float(ex.get('default') or 0)
+
+
+def _reference_reps(ex: dict) -> int:
+    """Planned reps, at least REFERENCE_BODYWEIGHT_REPS on pure bodyweight exercises."""
+    return max(ex['reps'], REFERENCE_BODYWEIGHT_REPS) if ex['type'] == 'bodyweight' else ex['reps']
+
+
 def get_reference_rtv_weekly(sessions_per_week: int = 4) -> dict:
     """
-    Compute weekly reference-athlete RTV per muscle from exercises.json.
+    Weekly RTV per muscle of the reference athlete: 75 kg, following the same
+    routine as the athlete (visible days, built-in and custom) at reference loads.
 
-    Uses reference_load (kg or seconds) at 75 kg bodyweight, 4 sets, 10 reps.
-    Each exercise is weighted by how many days it appears in relative to the
-    total unique training days, scaled by sessions_per_week.
-    Returns {italian_muscle_name: weekly_rtv}.
+    Sets and reps are the ones set on each exercise in the library (4×10 when not
+    set, as in the logger), with more reps on pure bodyweight work. RTV and muscle
+    split come from compute_rtv / muscle_split, so athlete and reference always
+    share the same formula. Every day is trained sessions_per_week / number of
+    days times a week.
+    Returns {italian_muscle_name: weekly_rtv}; all zeros without exercises.json.
     """
-    import json as _json
-    import os as _os
+    from library import get_effective_days, load_exercises_json
 
     scores = {m: 0.0 for m in MUSCLES}
-
-    from paths import data_path as _data_path
-    path = _data_path('exercises.json')
-    if not _os.path.exists(path):
+    if not load_exercises_json():
+        return scores
+    days = [d for d in get_effective_days() if d['exercises']]
+    if not days:
         return scores
 
-    with open(path, 'r', encoding='utf-8') as _f:
-        _data = _json.load(_f)
-    exercises = _data.get('exercises', _data) if isinstance(_data, dict) else _data
-
-    # Count unique valid training days across all exercises
-    all_day_ids: set = set()
-    for ex in exercises:
-        for did in ex.get('day_ids', []):
-            if did and did.strip():
-                all_day_ids.add(did)
-    total_days = len(all_day_ids) or 1
-
-    REF_BW   = 75.0
-    REF_SETS = 4
-    REF_REPS = 10
-
-    for ex in exercises:
-        ex_type = ex.get('type', 'weighted')
-        if ex_type == 'excluded':
-            continue
-
-        muscles_dict = ex.get('muscles', {})
-        if not muscles_dict:
-            continue
-
-        valid_days = [d for d in ex.get('day_ids', []) if d and d.strip()]
-        if not valid_days:
-            continue
-
-        ref_load = float(ex.get('reference_load', 0) or 0)
-        frequency = len(valid_days) * sessions_per_week / total_days
-
-        if ex_type == 'timed':
-            rtv = ref_load / TIMED_REFERENCE
-        elif ex_type == 'bodyweight':
-            rtv = 1.0 * (REF_REPS / 10.0) * REF_SETS
-        elif ex_type == 'weighted':
-            coeff = float(ex.get('reference_bw_coefficient') or 1.0)
-            rtv = (ref_load / (coeff * REF_BW)) * (REF_REPS / 10.0) * REF_SETS if REF_BW else 0.0
-        elif ex_type == 'weighted_bw':
-            rtv = ((REF_BW + ref_load) / REF_BW) * (REF_REPS / 10.0) * REF_SETS if REF_BW else 0.0
-        else:
-            continue
-
-        weekly_rtv = rtv * frequency
-        for eng_key, weight in muscles_dict.items():
-            italian = _MUSCLE_KEY_MAP.get(eng_key)
-            if italian and italian in MUSCLES:
-                scores[italian] += weekly_rtv * weight
-
+    frequency = sessions_per_week / len(days)
+    for day in days:
+        for ex in day['exercises']:
+            rtv = compute_rtv(ex['type'], _reference_load(ex), REFERENCE_BODYWEIGHT,
+                              sets=ex['sets'], reps=_reference_reps(ex),
+                              exercise_name=ex['name'])
+            for m, v in muscle_split(ex['name'], rtv).items():
+                scores[m] += v * frequency
     return scores
-
-
-def normalize_scores(scores: dict) -> dict:
-    """Normalizza i punteggi a 0-1 rispetto al massimo."""
-    max_val = max(scores.values()) if scores else 1
-    if max_val == 0:
-        return {m: 0.0 for m in scores}
-    return {m: v / max_val for m, v in scores.items()}
 
 
 def estimate_1rm(load: float, reps: int) -> float:
@@ -301,6 +291,11 @@ def _valid_bw(v) -> float:
     if v is None or pd.isna(v):
         return 0.0
     return float(v)
+
+
+def _moved_bodyweight(row) -> float:
+    """Kg of bodyweight moved by a weighted_bw row (0.0 without a valid bodyweight)."""
+    return _valid_bw(row.get('bodyweight')) * get_bodyweight_fraction(row.get('exercise'))
 
 
 # ── Filtraggio per periodo ────────────────────────────────────────────────────
@@ -338,14 +333,45 @@ def filter_by_period(df: pd.DataFrame, period: str) -> tuple[pd.DataFrame, pd.Da
     return df_cur, df_prev
 
 
+def period_weeks(period: str, df: pd.DataFrame | None = None, today=None) -> tuple[float, float]:
+    """
+    Calendar weeks covered by the (current, previous) period of filter_by_period,
+    used to turn RTV totals into RTV per week.
+
+    Weeks before the first session in df (the whole history) are not counted:
+    starting in October must not dilute the year over the empty months. At least
+    1 week, so one workout on the 1st of the month is not projected to seven.
+    """
+    today = _today(today)
+    first = None if _is_empty(df) else pd.Timestamp(df['date'].min())
+
+    def weeks(start, end) -> float:            # end excluded
+        if first is not None:
+            start = max(start, first)
+        return max((end - start).days / 7.0, 1.0)
+
+    tomorrow = today + pd.Timedelta(days=1)
+    if period == 'week':
+        return 1.0, 1.0
+    if period == 'month':
+        cur = today.replace(day=1)
+        prev = (cur - pd.Timedelta(days=1)).replace(day=1)
+    elif period == 'year':
+        cur = today.replace(month=1, day=1)
+        prev = cur.replace(year=cur.year - 1)
+    else:  # all
+        return weeks(first if first is not None else today, tomorrow), 1.0
+    return weeks(cur, tomorrow), weeks(prev, cur)
+
+
 # ── Progressione di un esercizio nel tempo ────────────────────────────────────
 
 def session_e1rm(row) -> float | None:
     """
     Best estimated 1RM (Epley) across the sets logged in one row, in kg.
 
-    weighted:    external load. weighted_bw: total load (bodyweight + added),
-    None without a bodyweight. Other types: None.
+    weighted:    external load. weighted_bw: total load (share of bodyweight moved
+    + added), None without a bodyweight. Other types: None.
     Candidates: base load × reps; AMRAP final set × reps_actual;
     drop_inverse up-set value2 × (reps_actual or reps); fixed_plus value2 × reps.
     The drop part of drop_inverse is ignored (fatigued, not a strength signal).
@@ -355,7 +381,7 @@ def session_e1rm(row) -> float | None:
         return None
     offset = 0.0
     if ex_type == 'weighted_bw':
-        offset = _valid_bw(row.get('bodyweight'))
+        offset = _moved_bodyweight(row)
         if offset <= 0:
             return None
 
@@ -540,8 +566,8 @@ def entry_volume_kg(row) -> float:
     """
     Tonnage (kg × reps) of one session row.
 
-    weighted:    external load. weighted_bw: bodyweight + added load (0 without a
-    valid bodyweight). bodyweight / timed / excluded / skipped rows: 0.
+    weighted:    external load. weighted_bw: share of bodyweight moved + added load
+    (0 without a valid bodyweight). bodyweight / timed / excluded / skipped rows: 0.
     Special final sets mirror compute_rtv: amrap (sets-1)×reps + reps_actual,
     drop_inverse (sets-1)×reps + value2 × (reps_actual or reps) **plus the drop
     set** (value_drop × reps_drop: real work, even if RTV ignores it),
@@ -554,7 +580,7 @@ def entry_volume_kg(row) -> float:
         return 0.0
     offset = 0.0
     if ex_type == 'weighted_bw':
-        offset = _valid_bw(row.get('bodyweight'))
+        offset = _moved_bodyweight(row)
         if offset <= 0:
             return 0.0
 

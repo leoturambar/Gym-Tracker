@@ -274,7 +274,7 @@ def _editor(name: str | None, preset_days: list) -> None:
                 "Durata di riferimento (s)" if ex_type == 'timed' else "Carico di riferimento (kg)",
                 min_value=_REF_RANGE[0], max_value=_REF_RANGE[1], step=0.5, value=None,
                 key=k("ref_load"), placeholder="—",
-                help="Carico (o durata) tipico di un atleta di riferimento da 75 kg su 4×10: "
+                help="Carico (o durata) tipico di un atleta di riferimento da 75 kg: "
                      "serve a calcolare l'atleta di riferimento nell'analisi. "
                      "0 per le varianti a corpo libero senza zavorra.")
         if ex_type == 'weighted':
