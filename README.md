@@ -18,7 +18,7 @@ Bodyweight measurements matter because they're in the denominator. `get_bodyweig
 
 Period comparison scores are normalized by calendar weeks (RTV per week), not session count. This makes all periods directly comparable regardless of length, and aligns with the reference athlete benchmark which is also expressed in weekly terms.
 
-![Analisi › Muscoli: muscle balance against the previous week](assets/analisi.png)
+![Analisi › Muscoli: muscle balance against the previous week and the reference athlete](assets/analisi.png)
 
 ## Training Intensity Model
 
