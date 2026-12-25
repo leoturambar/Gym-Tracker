@@ -129,6 +129,10 @@ def __getattr__(name: str):
     # Module-level colour tokens (ui.ACCENT, ui.SERIES, ...) resolved per access,
     # so they always follow the current light/dark mode.
     key = _ALIASES.get(name, name)
+    # Only colour tokens read the theme: other lookups (e.g. Streamlit's file watcher
+    # probing `__path__` outside any script run) must not touch st.context.
+    if key not in _LIGHT:
+        raise AttributeError(f"module 'ui' has no attribute {name!r}")
     base = _DARK if is_dark() else _LIGHT
     if key in base:
         v = base[key]
