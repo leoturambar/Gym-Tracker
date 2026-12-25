@@ -1,15 +1,26 @@
+import json
+import os
+import re
+
 import pandas as pd
+import requests
+
 from data_manager import get_bodyweight_on
-from config import MUSCLES, EX_MUSCLES, get_exercise_meta
+from config import MUSCLES, EX_MUSCLES, get_bodyweight_fraction, get_exercise_meta
 
 # ── LLM backend selection ─────────────────────────────────────────────────────
-# Change this flag to switch between Claude and Ollama
+# Change this flag to switch between Claude and Ollama (default; settings.json
+# llm_backend / ollama_model / claude_model override it at runtime)
 LLM_BACKEND = "ollama"  # "claude" or "ollama"
 
-OLLAMA_MODEL = "qwen3.5:9b" #"qwen2.5:14b"
+OLLAMA_MODEL = "gemma4:12b-it-qat" #"qwen3.5:9b"
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
+OLLAMA_HOST = "http://localhost:11434"
 
 CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_MAX_TOKENS = 1500
+
+BACKENDS = ("claude", "ollama")
 
 # ── System prompt ─────────────────────────────────────────────────────────────
 
@@ -34,11 +45,24 @@ MUSCLE GROUP SCORES (0.0–1.0) are normalized within the analysis
 period: 1.0 = most-trained group this period. Use these for muscle
 balance analysis only. They are relative, not absolute.
 
+OTHER SPORTS, when present, lists non-gym activities (running, padel,
+cycling, ...) with duration, distance, pace and RPE. Their training
+load is sRPE = minutes × RPE (arbitrary units); gym sessions that log
+duration and RPE get the same sRPE, so the two are comparable. Use it
+to judge total load, fatigue and recovery — never as muscle-group volume.
+
 The athlete's persistent notes contain injuries and hard constraints —
 treat them as absolute limits. Never suggest anything that conflicts.
 
+Do not draw conclusions from a single session: a pattern needs at
+least two data points. If an exercise appears only once, say so
+explicitly instead of treating it as a trend or a weakness.
+
 Be direct and specific. Every observation must cite an actual number
 from the data. No generic advice. Max 500 words.
+
+Write the whole answer in Italian, addressing the athlete informally
+("tu"). Keep exercise names exactly as they appear in the data.
 
 Always end your response with a short quote from the movie
 "Dodgeball: A True Underdog Story" (2004), ideally one that fits the
@@ -46,9 +70,33 @@ analysis. This is mandatory.
 """
 
 
+# ── Backend / model resolution ────────────────────────────────────────────────
+
+def _settings() -> dict:
+    try:
+        from data_manager import load_settings
+        return load_settings()
+    except Exception:
+        return {}
+
+
+def get_backend_info() -> tuple[str, str]:
+    """(backend, model) in use: settings.json overrides, else the module defaults."""
+    s = _settings()
+    backend = s.get('llm_backend') or LLM_BACKEND
+    if backend not in BACKENDS:
+        backend = LLM_BACKEND
+    if backend == "claude":
+        model = s.get('claude_model') or CLAUDE_MODEL
+    else:
+        model = s.get('ollama_model') or OLLAMA_MODEL
+    return backend, model
+
+
 def get_client():
     """Return the appropriate LLM client for the selected backend."""
-    if LLM_BACKEND == "claude":
+    backend, _ = get_backend_info()
+    if backend == "claude":
         import anthropic
         return anthropic.Anthropic()
     else:
@@ -59,30 +107,117 @@ def get_client():
         )
 
 
+def _messages(prompt: str, system_prompt: str) -> list[dict]:
+    messages = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+    return messages
+
+
 def call_llm(prompt: str, system_prompt: str = SYSTEM_PROMPT) -> str:
     """Call the selected LLM backend and return the response text."""
-    if LLM_BACKEND == "claude":
+    backend, model = get_backend_info()
+    if backend == "claude":
         client = get_client()
+        kwargs = {"system": system_prompt} if system_prompt else {}
         message = client.messages.create(
-            model=CLAUDE_MODEL,
-            max_tokens=1024,
-            system=system_prompt,
-            messages=[{"role": "user", "content": prompt}]
+            model=model,
+            max_tokens=CLAUDE_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+            **kwargs,
         )
         return message.content[0].text
     else:
         from ollama import Client
-        client = Client(host="http://localhost:11434")
-        messages = []
-        if system_prompt:
-            messages.append({"role": "system", "content": system_prompt})
-        messages.append({"role": "user", "content": prompt})
+        client = Client(host=OLLAMA_HOST)
         resp = client.chat(
-            model=OLLAMA_MODEL,
-            messages=messages,
-            think=False
+            model=model,
+            messages=_messages(prompt, system_prompt),
+            think=False,
+            options={"temperature": 0.4}
         )
         return resp.message.content
+
+
+def stream_llm(prompt: str, system_prompt: str = SYSTEM_PROMPT):
+    """
+    Generator yielding the response text in chunks as the model writes it
+    (same backend, model and settings as call_llm). Use with st.write_stream.
+    """
+    backend, model = get_backend_info()
+    if backend == "claude":
+        import anthropic
+        client = anthropic.Anthropic()
+        kwargs = {"system": system_prompt} if system_prompt else {}
+        with client.messages.stream(
+            model=model,
+            max_tokens=CLAUDE_MAX_TOKENS,
+            messages=[{"role": "user", "content": prompt}],
+            **kwargs,
+        ) as stream:
+            for text in stream.text_stream:
+                if text:
+                    yield text
+    else:
+        from ollama import Client
+        client = Client(host=OLLAMA_HOST)
+        for chunk in client.chat(
+            model=model,
+            messages=_messages(prompt, system_prompt),
+            think=False,
+            stream=True,
+            options={"temperature": 0.4}
+        ):
+            msg = getattr(chunk, 'message', None)
+            piece = getattr(msg, 'content', None) if msg is not None else None
+            if piece:
+                yield piece
+
+
+def _ollama_models() -> list[str] | None:
+    """Model names pulled in the local Ollama, or None when Ollama is unreachable."""
+    try:
+        r = requests.get(f"{OLLAMA_HOST}/api/tags", timeout=1.5)
+        r.raise_for_status()
+        return [m.get('name') or m.get('model') for m in r.json().get('models', [])
+                if m.get('name') or m.get('model')]
+    except Exception:
+        return None
+
+
+def list_ollama_models() -> list[str]:
+    """Models available in the local Ollama ([] when it is not running)."""
+    return _ollama_models() or []
+
+
+def _model_pulled(model: str, names: list[str]) -> bool:
+    if model in names:
+        return True
+    if ':' not in model:
+        return f"{model}:latest" in names
+    return False
+
+
+def llm_status() -> tuple[bool, str]:
+    """
+    (ok, detail in Italian) for the configured backend.
+    ollama: localhost:11434 reachable (1.5 s timeout) and the model pulled;
+    claude: ANTHROPIC_API_KEY set (its value is never read out).
+    """
+    backend, model = get_backend_info()
+    if backend == "claude":
+        if os.environ.get("ANTHROPIC_API_KEY", "").strip():
+            return True, f"Claude pronto · modello {model}"
+        return False, ("Chiave API mancante: imposta la variabile d'ambiente "
+                       "ANTHROPIC_API_KEY e riavvia l'app.")
+    names = _ollama_models()
+    if names is None:
+        return False, ("Ollama non risponde su localhost:11434: avvialo "
+                       "(«ollama serve») e riprova.")
+    if _model_pulled(model, names):
+        return True, f"Ollama attivo · modello {model} pronto"
+    return False, f"Il modello {model} non è installato: esegui «ollama pull {model}»."
 
 
 # ── Context builders ──────────────────────────────────────────────────────────
@@ -134,7 +269,9 @@ def _format_exercise_line(row, bw: float) -> str | None:
     reps_drop   = int(rd_raw) if rd_raw is not None else None
 
     if row['type'] == 'timed':
-        return f"  - {name}: {int(row['value'])}s"
+        # reps > 0: row older than the sets column, its sets are only a backfill
+        prefix = f"{sets}×" if sets > 1 and not int(_safe_get(row, 'reps', 0)) else ''
+        return f"  - {name}: {prefix}{int(row['value'])}s"
 
     load    = row['value']
     ex_type = row['type']
@@ -165,6 +302,11 @@ def _format_exercise_line(row, bw: float) -> str | None:
     elif set_type not in ('standard', 'none', ''):
         label += f" [{set_type}]"
 
+    if ex_type in ('bodyweight', 'weighted_bw'):
+        fraction = get_bodyweight_fraction(name)
+        if fraction < 1:
+            label += f" (moves ~{fraction:.0%} of BW)"
+
     if ex_type == 'weighted' and bw:
         meta = get_exercise_meta(name)
         coeff = meta.get('reference_bw_coefficient')
@@ -175,11 +317,26 @@ def _format_exercise_line(row, bw: float) -> str | None:
     return label
 
 
+def _session_effort_line(first_row) -> str | None:
+    """'Duration: 62 min · Session RPE: 8 · sRPE load: 496 AU' when logged."""
+    dur = _safe_get(first_row, 'duration_min')
+    rpe = _safe_get(first_row, 'rpe')
+    parts = []
+    if dur is not None:
+        parts.append(f"Duration: {float(dur):g} min")
+    if rpe is not None:
+        parts.append(f"Session RPE: {float(rpe):g}/10")
+    if dur is not None and rpe is not None:
+        parts.append(f"sRPE load: {float(dur) * float(rpe):.0f} AU")
+    return " · ".join(parts) if parts else None
+
+
 def build_session_summary(df: pd.DataFrame, n_sessions: int = 10) -> str:
     """
     Build a text summary of the most recent N sessions for LLM context.
     Requires a 'bodyweight' column in df (via enrich_with_bodyweight).
-    Includes sets, reps, set_type, and reps_actual where available.
+    Includes sets, reps, set_type, and reps_actual where available, plus the
+    session duration / RPE when logged.
     """
     if df.empty:
         return "No sessions recorded yet."
@@ -206,6 +363,9 @@ def build_session_summary(df: pd.DataFrame, n_sessions: int = 10) -> str:
         lines.append(f"\n--- {date} | {day_name} ---")
         if bw:
             lines.append(f"Bodyweight: {bw} kg")
+        effort = _session_effort_line(sess.iloc[0])
+        if effort:
+            lines.append(effort)
         if note:
             lines.append(f"Note: {note}")
 
@@ -217,26 +377,105 @@ def build_session_summary(df: pd.DataFrame, n_sessions: int = 10) -> str:
     return '\n'.join(lines)
 
 
-def build_muscle_summary(df_current, df_previous=None) -> str:
-    """Build text with muscle load distribution and period comparison."""
-    from metrics import compute_muscle_scores, normalize_scores
+def build_muscle_summary(df_current, df_previous=None, weeks=None) -> str:
+    """
+    Weekly RTV per muscle, compared with the reference athlete and with the
+    previous period. weeks: (current, previous) calendar weeks covered, from
+    metrics.period_weeks; the span of each DataFrame when missing.
+    """
+    from metrics import compute_muscle_scores, get_reference_rtv_weekly, period_weeks
 
-    scores_cur = normalize_scores(compute_muscle_scores(df_current, 'rtv'))
+    if weeks is None:
+        weeks = tuple(period_weeks('all', d, None if d is None or d.empty else d['date'].max())[0]
+                      for d in (df_current, df_previous))
+    cur = compute_muscle_scores(df_current, 'rtv', weeks[0])
+    ref = get_reference_rtv_weekly()
+    has_ref = sum(ref.values()) > 0
 
-    lines = ["\nMuscle load distribution (normalised 0-1):"]
+    lines = [f"\nWeekly muscle load (RTV per week, averaged over {weeks[0]:.1f} weeks):"]
+    if has_ref:
+        lines += ["The reference is a 75 kg intermediate athlete following this same routine in full.",
+                  "Compare muscle groups by % of reference, not by raw RTV: the routine gives each",
+                  "group a different amount of work. RTV measures training volume, not strength."]
     for m in MUSCLES:
-        bar = '█' * int(scores_cur.get(m, 0) * 10)
-        lines.append(f"  {m:<15} {scores_cur.get(m, 0):.2f}  {bar}")
+        line = f"  {m:<15} {cur[m]:.1f}"
+        if ref[m] > 0:
+            line += f" | reference {ref[m]:.1f} | {cur[m] / ref[m]:.0%} of reference"
+        lines.append(line)
 
     if df_previous is not None and not df_previous.empty:
-        scores_prev = normalize_scores(compute_muscle_scores(df_previous, 'rtv'))
-        lines.append("\nChange vs previous period:")
+        prev = compute_muscle_scores(df_previous, 'rtv', weeks[1])
+        lines.append(f"\nChange vs previous period (RTV per week, previous: {weeks[1]:.1f} weeks):")
         for m in MUSCLES:
-            delta = scores_cur.get(m, 0) - scores_prev.get(m, 0)
-            arrow = '▲' if delta > 0.05 else ('▼' if delta < -0.05 else '=')
-            lines.append(f"  {m:<15} {arrow} {delta:+.2f}")
+            delta = cur[m] - prev[m]
+            threshold = 0.05 * max(prev[m], cur[m])      # under 5% is noise
+            arrow = '▲' if delta > threshold else ('▼' if delta < -threshold else '=')
+            lines.append(f"  {m:<15} {arrow} {delta:+.1f} (from {prev[m]:.1f} to {cur[m]:.1f})")
 
     return '\n'.join(lines)
+
+
+def build_activities_summary(activities: pd.DataFrame | None, max_items: int = 30) -> str:
+    """
+    Text block with the non-gym activities (pass them already filtered to the
+    analysis period): one line per activity, newest first, plus totals.
+    Returns '' when there are none.
+    """
+    if activities is None or len(activities) == 0:
+        return ''
+    from config import get_sport, get_sports
+    from metrics import activity_load, pace_text
+
+    sports = get_sports()
+    acts = activities.copy()
+    if 'start_time' not in acts.columns:
+        acts['start_time'] = ''
+    acts['start_time'] = acts['start_time'].fillna('').astype(str)
+    acts = acts.sort_values(['date', 'start_time'], ascending=False)
+
+    lines = []
+    total_min = total_load = 0.0
+    for _, r in acts.iterrows():
+        sport = str(_safe_get(r, 'sport', 'altro'))
+        info = get_sport(sport, sports)
+        dur = _safe_get(r, 'duration_min')
+        dist = _safe_get(r, 'distance_km')
+        parts = [str(r['date']), info['label']]
+        title = _safe_get(r, 'title', '')
+        if title:
+            parts.append(f'"{title}"')
+        if dur is not None:
+            parts.append(f"{float(dur):g} min")
+            total_min += float(dur)
+        if dist is not None and float(dist) > 0:
+            parts.append(f"{float(dist):g} km")
+        pace = pace_text(sport, dur, dist)
+        if pace:
+            parts.append(pace)
+        elev = _safe_get(r, 'elevation_m')
+        if elev is not None and float(elev) > 0:
+            parts.append(f"+{float(elev):.0f} m")
+        hr = _safe_get(r, 'avg_hr')
+        if hr is not None:
+            parts.append(f"avg HR {float(hr):.0f}")
+        rpe = _safe_get(r, 'rpe')
+        if rpe is not None:
+            parts.append(f"RPE {float(rpe):g}")
+        load = activity_load(r)
+        if load is not None:
+            parts.append(f"sRPE {load:.0f} AU")
+            total_load += load
+        note = _safe_get(r, 'note', '')
+        if note:
+            parts.append(f"note: {note}")
+        lines.append("  - " + " | ".join(parts))
+
+    shown = lines[:max_items]
+    head = (f"{len(lines)} activities, {total_min:.0f} min total, "
+            f"sRPE load {total_load:.0f} AU")
+    if len(lines) > max_items:
+        shown.append(f"  ... and {len(lines) - max_items} older activities")
+    return head + "\n" + "\n".join(shown)
 
 
 # ── Main analysis ─────────────────────────────────────────────────────────────
@@ -268,28 +507,158 @@ increase, or reduce load, and whether to push the final set to failure. Be concr
 give actual numbers where the data supports it.""",
 }
 
+_QUESTION_INSTRUCTION = """\
+The athlete asks: "{question}"
+Answer this question directly, using the data above as evidence and citing the
+numbers that support your answer. If the data cannot answer it, say what is
+missing instead of guessing. Stay focused on the question."""
 
-def get_llm_analysis(user_profile: dict, df_current, df_previous=None,
-                     focus: str = 'general') -> str:
+FOCUS_OPTIONS = ['general', 'balance', 'progression', 'next_session', 'question']
+FOCUS_LABELS_IT = {
+    'general':      'Analisi generale',
+    'balance':      'Equilibrio muscolare',
+    'progression':  'Progressione carichi',
+    'next_session': 'Prossima sessione',
+    'question':     'Domanda libera',
+}
+
+
+def build_analysis_prompt(user_profile: dict, df_current, df_previous=None,
+                          focus: str = 'general', activities=None,
+                          question: str | None = None, weeks=None) -> str:
     """
-    Generate training analysis via LLM.
-    focus: 'general' | 'balance' | 'progression' | 'next_session'
+    User message for the coach: athlete profile, recent sessions, muscle
+    distribution, other sports (when given) and the focus instruction.
+    focus: 'general' | 'balance' | 'progression' | 'next_session' | 'question'
+    ('question' needs `question`, the athlete's free question).
+    user_profile keys: bodyweight, goal, memory, optional name.
+    weeks: (current, previous) weeks covered, see build_muscle_summary.
     """
     session_summary = build_session_summary(df_current)
-    muscle_summary = build_muscle_summary(df_current, df_previous)
-    focus_instruction = _FOCUS_INSTRUCTIONS.get(focus, _FOCUS_INSTRUCTIONS['general'])
+    muscle_summary = build_muscle_summary(df_current, df_previous, weeks)
+    if focus == 'question' and question and question.strip():
+        focus_instruction = _QUESTION_INSTRUCTION.format(question=question.strip())
+    else:
+        focus_instruction = _FOCUS_INSTRUCTIONS.get(focus, _FOCUS_INSTRUCTIONS['general'])
+
+    name_line = (f"- Name: {user_profile['name']}\n"
+                 if user_profile.get('name') else '')
+    activities_block = build_activities_summary(activities)
+    sports_section = (f"\n\nOTHER SPORTS IN THE PERIOD:\n{activities_block}"
+                      if activities_block else '')
 
     prompt = f"""ATHLETE PROFILE:
-- Current body weight: {user_profile.get('bodyweight', 'not available')} kg
+{name_line}- Current body weight: {user_profile.get('bodyweight', 'not available')} kg
 - Goal: {user_profile.get('goal', 'not specified')}
 - Persistent notes (injuries, limitations, long-term goals): {user_profile.get('memory', 'none')}
 
 RECENT SESSION HISTORY:
 {session_summary}
 
-{muscle_summary}
+{muscle_summary}{sports_section}
 
 ANALYSIS FOCUS:
 {focus_instruction}"""
+    return prompt
 
-    return call_llm(prompt)
+
+def get_llm_analysis(user_profile: dict, df_current, df_previous=None,
+                     focus: str = 'general', activities=None,
+                     question: str | None = None) -> str:
+    """
+    Generate training analysis via LLM (blocking; see stream_llm +
+    build_analysis_prompt for streaming).
+    focus: 'general' | 'balance' | 'progression' | 'next_session' | 'question'
+    """
+    return call_llm(build_analysis_prompt(user_profile, df_current, df_previous,
+                                          focus, activities, question))
+
+
+# ── Exercise library helpers (muscle weights via LLM / ExRx) ─────────────────
+
+_MUSCLE_KEYS = ['chest', 'shoulders', 'triceps', 'back', 'biceps',
+                'quads', 'hamstrings', 'core', 'glutes', 'calves']
+
+_JSON_SYSTEM = 'You are a biomechanics expert. Respond with valid JSON only.'
+
+
+def suggest_muscles(name: str, ex_type: str) -> dict | None:
+    """Ask the LLM for fractional muscle weights of an exercise ({key: weight} or None)."""
+    prompt = (
+        f'You are a biomechanics expert. For the exercise "{name}" (type: {ex_type}), '
+        'return the primary muscle contributions as a JSON object.\n'
+        'Use only these keys: chest, shoulders, triceps, back, biceps, quads, hamstrings, core, glutes, calves.\n'
+        'Values must be floats that sum to exactly 1.0. Include only muscles with weight >= 0.05.\n'
+        'Return ONLY the JSON object, no explanation, no markdown. Example:\n'
+        '{"chest": 0.5, "shoulders": 0.3, "triceps": 0.2}'
+    )
+    try:
+        response = call_llm(prompt, system_prompt=_JSON_SYSTEM)
+        start    = response.find('{')
+        end      = response.rfind('}') + 1
+        if start == -1 or end == 0:
+            return None
+        data     = json.loads(response[start:end])
+        filtered = {k: round(float(v), 3) for k, v in data.items()
+                    if k in _MUSCLE_KEYS and float(v) >= 0.05}
+        return filtered or None
+    except Exception:
+        return None
+
+
+def search_exrx_url(exercise_name: str) -> str | None:
+    """First exrx.net/WeightExercises URL found for an exercise (DuckDuckGo HTML), or None."""
+    try:
+        query = f"site:exrx.net/WeightExercises {exercise_name}"
+        url   = f"https://html.duckduckgo.com/html/?q={requests.utils.quote(query)}"
+        resp  = requests.get(url, headers={'User-Agent': 'Mozilla/5.0'}, timeout=8)
+        resp.raise_for_status()
+        matches = re.findall(r'https?://(?:www\.)?exrx\.net/WeightExercises[^\s"<>&]+', resp.text)
+        return matches[0] if matches else None
+    except Exception:
+        return None
+
+
+def fetch_page_text(url: str, max_chars: int = 4000) -> str:
+    """Visible text of a web page (tags stripped, browser-like headers), '' on failure."""
+    try:
+        headers = {
+            "User-Agent":      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.5",
+            "Accept-Encoding": "gzip, deflate, br",
+            "Connection":      "keep-alive",
+        }
+        resp = requests.get(url, headers=headers, timeout=10)
+        resp.raise_for_status()
+        text = re.sub(r'<[^>]+>', ' ', resp.text)
+        text = re.sub(r'\s+', ' ', text).strip()
+        return text[:max_chars]
+    except Exception:
+        return ''
+
+
+def enrich_from_page(exercise_name: str, page_text: str) -> dict | None:
+    """Extract muscle weights from an ExRx page text via the LLM ({key: weight} or None)."""
+    prompt = (
+        f'From the following ExRx exercise page content for "{exercise_name}", '
+        'extract the muscle contributions as a JSON object.\n'
+        'Use only these keys: chest, shoulders, triceps, back, biceps, quads, hamstrings, core, glutes, calves.\n'
+        'Values must be floats that sum to approximately 1.0. Include only muscles with weight >= 0.05.\n'
+        'Return ONLY the JSON object, no explanation.\n\n'
+        f'Page content:\n{page_text}'
+    )
+    try:
+        response = call_llm(prompt, system_prompt=_JSON_SYSTEM)
+        start    = response.find('{')
+        end      = response.rfind('}') + 1
+        if start == -1 or end == 0:
+            return None
+        data     = json.loads(response[start:end])
+        filtered = {k: round(float(v), 3) for k, v in data.items()
+                    if k in _MUSCLE_KEYS and float(v) >= 0.05}
+        if not filtered or sum(filtered.values()) < 0.5:
+            return None
+        return filtered
+    except Exception:
+        return None

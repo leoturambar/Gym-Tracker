@@ -8,3 +8,5 @@ data/
 
 # VSCodium
 .vscode/
+# Test cache
+.pytest_cache/
