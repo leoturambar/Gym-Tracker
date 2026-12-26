@@ -472,13 +472,13 @@ def _render_card(state: dict, e: dict, i: int, n: int, ctx: dict):
 
 
 def _exrx_lookup(name: str):
-    """Old app's ExRx button: find the ExRx page, let the LLM read the muscle split."""
+    """Read the muscle split from the exercise's saved ExRx link, or from a web search."""
     with st.spinner(f"Cerco {name} su ExRx…"):
-        url = llm.search_exrx_url(name)
-        page = llm.fetch_page_text(url) if url else ''
-        muscles = llm.enrich_from_page(name, page) if page else None
+        url = config.get_exercise_meta(name).get('exrx_url') or llm.search_exrx_url(name)
+        muscles = llm.muscles_from_exrx(name, url)[0] if url else None
     if not muscles:
-        st.warning("Dati muscolari non trovati su ExRx: puoi inserirli dal Profilo.")
+        st.warning("Dati muscolari non trovati su ExRx: incolla il link dell'esercizio in "
+                   "Profilo › Esercizi.")
         return
     library.upsert_exercise({'name': name, 'muscles': muscles, 'source': 'exrx',
                              'exrx_url': url or ''})

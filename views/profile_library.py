@@ -1,8 +1,9 @@
 """
 Profilo > Esercizi tab: exercise library browser (search + filters, muscle split
 mini bars, source badge, logged sessions), the add / edit exercise dialog (every
-field, rename with history warning, AI muscle suggestion, live sum badge, delete
-with archive explanation) and the ExRx enrichment tool with its status table.
+field, rename with history warning, muscles read from a pasted ExRx link, AI muscle
+suggestion, live sum badge, delete with archive explanation) and the ExRx enrichment
+tool with its status table.
 """
 from __future__ import annotations
 
@@ -98,6 +99,17 @@ def _find(name: str) -> dict | None:
                 None)
 
 
+# llm.muscles_from_exrx failure reason → message
+_EXRX_ERRORS = {
+    'url':      "Questo non è il link di una pagina ExRx: deve iniziare con https://exrx.net/…",
+    'download': "Non riesco ad aprire la pagina ExRx: controlla il link e la connessione.",
+    'page':     "In questa pagina ExRx non c'è l'elenco dei muscoli: usa il link di un "
+                "singolo esercizio.",
+    'llm':      "Pagina ExRx letta, ma l'AI non ha restituito i muscoli: controlla il motore "
+                "AI in Profilo › Dati e riprova.",
+}
+
+
 # ── Callbacks ─────────────────────────────────────────────────────────────────
 
 def open_editor(name: str | None = None, days: list | None = None) -> None:
@@ -136,6 +148,9 @@ def _init_state(k, rec: dict | None, preset_days: list, codes: list) -> None:
     ss[k("ref_coeff")] = _clamp(ss[k("ref_coeff")], *_COEFF_RANGE)
     ss[k("ref_load")] = _clamp(ss[k("ref_load")], *_REF_RANGE)
     ss[k("exrx_url")] = rec.get('exrx_url') or ''
+    # last link read: a saved one is not read again just because the dialog opens
+    ss[k("exrx")] = {'url': ss[k("exrx_url")].strip(), 'status': None, 'muscles': None,
+                     'pending': False}
     ss[k("archived")] = bool(rec.get('archived', False))
     weights = effective_weights(rec) if rec else {}
     for m in library.MUSCLE_KEYS:
@@ -144,11 +159,42 @@ def _init_state(k, rec: dict | None, preset_days: list, codes: list) -> None:
     ss[k("init")] = True
 
 
+def _exrx_link(k, name: str) -> None:
+    """ExRx link field: a new link fills the muscle weights (call before their widgets)."""
+    ss = st.session_state
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        url = (st.text_input("Link ExRx", key=k("exrx_url"),
+                             placeholder="https://exrx.net/WeightExercises/…",
+                             help="Incolla il link dell'esercizio e premi Invio: i muscoli si "
+                                  "compilano dalla pagina.") or "").strip()
+        again = st.button("Rileggi", icon=":material/refresh:", key=k("exrx_btn"),
+                          type="tertiary", disabled=not url,
+                          help="Legge di nuovo la pagina e sostituisce i valori qui sotto.")
+    box = ss[k("exrx")]
+    if not url:
+        box.update(url='', status=None)
+    elif again or url != box['url']:
+        with st.spinner("Lettura dei muscoli da ExRx…"):
+            muscles, status = llm.muscles_from_exrx(name, url)
+            # Mutated in place, before any other st call: a click made while the page was
+            # being read (e.g. "Crea esercizio") reruns the script right after this line,
+            # and that run must find the result instead of an empty form.
+            box.update(url=url, status=status, muscles=muscles, pending=bool(muscles))
+    if box['pending']:
+        for m in library.MUSCLE_KEYS:
+            ss[k(f"mw_{m}")] = float(box['muscles'].get(m, 0.0))
+        box['pending'] = False
+        st.toast("Muscoli compilati da ExRx: controlla i valori e salva.",
+                 icon=":material/travel_explore:")
+    if box['status'] in _EXRX_ERRORS:
+        st.warning(_EXRX_ERRORS[box['status']], icon=":material/warning:")
+
+
 def _muscle_block(k, name: str, ex_type: str) -> dict:
     ss = st.session_state
     st.markdown("**Muscoli coinvolti**")
-    st.caption("Quota di lavoro di ogni muscolo: la somma deve fare 1. Nell'analisi i glutei "
-               "contano come femorali e i polpacci come quadricipiti.")
+    st.caption("Quota di lavoro di ogni muscolo: la somma deve fare 1.")
+    _exrx_link(k, name)
     with st.container(horizontal=True, vertical_alignment="center"):
         badge_slot = st.empty()
         ai = st.button("Suggerisci con AI", icon=":material/auto_awesome:", key=k("ai_btn"),
@@ -268,8 +314,8 @@ def _editor(name: str | None, preset_days: list) -> None:
 
     muscles = _muscle_block(k, new_name, ex_type)
 
-    with st.expander("Valori di riferimento e fonte", icon=":material/tune:"):
-        if ex_type in ('weighted', 'weighted_bw', 'timed'):
+    if ex_type in ('weighted', 'weighted_bw', 'timed'):
+        with st.expander("Valori di riferimento", icon=":material/tune:"):
             st.number_input(
                 "Durata di riferimento (s)" if ex_type == 'timed' else "Carico di riferimento (kg)",
                 min_value=_REF_RANGE[0], max_value=_REF_RANGE[1], step=0.5, value=None,
@@ -277,18 +323,17 @@ def _editor(name: str | None, preset_days: list) -> None:
                 help="Carico (o durata) tipico di un atleta di riferimento da 75 kg: "
                      "serve a calcolare l'atleta di riferimento nell'analisi. "
                      "0 per le varianti a corpo libero senza zavorra.")
-        if ex_type == 'weighted':
-            st.number_input(
-                "Coefficiente peso corporeo", min_value=_COEFF_RANGE[0], max_value=_COEFF_RANGE[1],
-                step=0.05, value=None, key=k("ref_coeff"), placeholder="1 (predefinito)",
-                help="Nell'RTV il carico viene diviso per coefficiente × peso corporeo. "
-                     "Lascia vuoto per usare 1.")
-        st.text_input("URL ExRx", key=k("exrx_url"),
-                      placeholder="https://exrx.net/WeightExercises/…")
-        if rec is not None and rec.get('archived'):
-            st.toggle("Archiviato", key=k("archived"),
-                      help="Gli esercizi archiviati non compaiono in libreria e schede, "
-                           "ma lo storico resta.")
+            if ex_type == 'weighted':
+                st.number_input(
+                    "Coefficiente peso corporeo", min_value=_COEFF_RANGE[0],
+                    max_value=_COEFF_RANGE[1], step=0.05, value=None, key=k("ref_coeff"),
+                    placeholder="1 (predefinito)",
+                    help="Nell'RTV il carico viene diviso per coefficiente × peso corporeo. "
+                         "Lascia vuoto per usare 1.")
+    if rec is not None and rec.get('archived'):
+        st.toggle("Archiviato", key=k("archived"),
+                  help="Gli esercizi archiviati non compaiono in libreria e schede, "
+                       "ma lo storico resta.")
 
     confirm = bool(ss.get(k("confirm_del")))
     with st.container(horizontal=True, horizontal_alignment="right", vertical_alignment="center"):
@@ -346,6 +391,8 @@ def _save(k, name, rec, new_name, ex_type, muscles) -> None:
             st.error(f"Esiste già un esercizio chiamato «{new_name}».")
             return
 
+    url = (ss.get(k("exrx_url")) or "").strip()
+    exrx = ss[k("exrx")]
     out = {
         'name':     new_name,
         'type':     ex_type,
@@ -356,7 +403,7 @@ def _save(k, name, rec, new_name, ex_type, muscles) -> None:
         'variants': [str(v).strip() for v in ss.get(k("variants")) or [] if str(v).strip()],
         'day_ids':  list(ss.get(k("days")) or []),
         'muscles':  muscles,
-        'exrx_url': (ss.get(k("exrx_url")) or "").strip() or None,
+        'exrx_url': llm.normalize_exrx_url(url) or url or None,
     }
     default = ss.get(k("default"))
     out['default'] = (float(default) if default is not None
@@ -365,7 +412,9 @@ def _save(k, name, rec, new_name, ex_type, muscles) -> None:
         out['reference_load'] = ss.get(k("ref_load"))
     if ex_type == 'weighted':
         out['reference_bw_coefficient'] = ss.get(k("ref_coeff"))
-    if not _same_weights(muscles, ss.get(k("orig_muscles")) or {}):
+    if exrx['muscles'] and url == exrx['url'] and _same_weights(muscles, exrx['muscles']):
+        out['source'] = 'exrx'
+    elif not _same_weights(muscles, ss.get(k("orig_muscles")) or {}):
         ai_vals = ss.get(k("ai_values"))
         out['source'] = 'ai' if ai_vals and _same_weights(muscles, ai_vals) else 'manual'
     if rec is not None and rec.get('archived') and ss.get(k("archived"), True):
@@ -392,7 +441,10 @@ def _save(k, name, rec, new_name, ex_type, muscles) -> None:
             parts.append(f"{ui.plural(renamed['hevy'], 'voce', 'voci')} della mappatura Hevy")
         extra = f" Aggiornati anche: {' e '.join(parts)}." if parts else ""
         done(f"Rinominato in «{new_name}».{extra}", ":material/drive_file_rename_outline:")
-    done(f"«{new_name}» salvato." if rec is not None else f"«{new_name}» aggiunto alla libreria.")
+    saved = f"«{new_name}» salvato" if rec is not None else f"«{new_name}» aggiunto alla libreria"
+    if not muscles and exrx['status'] in _EXRX_ERRORS:
+        done(f"{saved}, ma senza muscoli: il link ExRx non è stato letto.", ":material/warning:")
+    done(f"{saved}.")
 
 
 @st.dialog("Modifica esercizio", width="large", on_dismiss=close_dialog)
@@ -410,7 +462,7 @@ def new_dialog(preset_days: list) -> None:
 def _exrx_tool() -> None:
     with st.expander("Arricchimento da ExRx", icon=":material/travel_explore:"):
         st.caption("Seleziona un esercizio, incolla l'URL ExRx corrispondente e avvia "
-                   "l'estrazione: l'AI legge la pagina e aggiorna i pesi muscolari.")
+                   "l'estrazione: i pesi muscolari si aggiornano dall'elenco della pagina.")
         recs = [r for r in library.load_exercises_json() if r.get('name')]
         if not recs:
             st.info("La libreria non ha ancora esercizi salvati: crea o modifica un esercizio "
@@ -444,23 +496,15 @@ def _exrx_tool() -> None:
             st.warning("Nessuna pagina ExRx trovata: incolla l'URL a mano.", icon=":material/warning:")
         if run:
             url = url.strip()
-            with st.spinner(f"Download di {url}…"):
-                page = llm.fetch_page_text(url)
-            if not page:
-                st.error("Impossibile scaricare la pagina. Verifica l'URL.")
-            else:
-                with st.spinner("Estrazione dei muscoli con l'AI…"):
-                    muscles = llm.enrich_from_page(sel, page)
-                total = sum(muscles.values()) if muscles else 0.0
-                if muscles and 0.95 <= total <= 1.05:
-                    library.upsert_exercise({'name': sel, 'muscles': muscles, 'source': 'exrx',
-                                             'exrx_url': url})
-                    done("Muscoli aggiornati: " + ", ".join(
-                        f"{library.MUSCLE_KEY_LABELS.get(m, m)} {ui.fmt_num(v, 2)}"
-                        for m, v in muscles.items()), ":material/travel_explore:")
-                raw = str(muscles) if muscles else "(nessun risultato)"
-                st.error(f"Risultato non valido (somma = {ui.fmt_num(total, 2)}). "
-                         f"Risposta grezza: {raw}")
+            with st.spinner("Lettura dei muscoli da ExRx…"):
+                muscles, status = llm.muscles_from_exrx(sel, url)
+            if muscles:
+                library.upsert_exercise({'name': sel, 'muscles': muscles, 'source': 'exrx',
+                                         'exrx_url': llm.normalize_exrx_url(url)})
+                done("Muscoli aggiornati: " + ", ".join(
+                    f"{library.MUSCLE_KEY_LABELS.get(m, m)} {ui.fmt_num(v, 2)}"
+                    for m, v in muscles.items()), ":material/travel_explore:")
+            st.error(_EXRX_ERRORS[status])
 
         st.markdown("**Stato arricchimento**")
         st.dataframe(

@@ -191,6 +191,13 @@ def test_library_helpers(monkeypatch):
     assert llm.enrich_from_page('Dips', 'page') is None          # sum < 0.5
     monkeypatch.setattr(llm, 'call_llm', lambda p, system_prompt=None: 'nessun json')
     assert llm.suggest_muscles('Dips', 'weighted_bw') is None
+    # real answer of the local model: a repeated key, then a second "corrected" object
+    monkeypatch.setattr(llm, 'call_llm', lambda p, system_prompt=None:
+                        '```json\n{"back": 0.7, "chest": 0.2, "shoulders": 0.05, "back": 0.05}\n'
+                        '```\n*Correction:*\n```json\n{"back": 0.6, "chest": 0.4}\n```')
+    expected = {'back': 0.75, 'chest': 0.2, 'shoulders': 0.05}
+    assert llm.enrich_from_page('Pullover', 'page') == expected
+    assert llm.suggest_muscles('Pullover', 'weighted') == expected
 
     seen = {}
 
@@ -206,3 +213,135 @@ def test_library_helpers(monkeypatch):
     monkeypatch.setattr(llm.requests, 'get', fake_get)
     assert llm.fetch_page_text('https://example.org', max_chars=12) == 'Dip Target T'
     assert 'Chrome' in seen['headers']['User-Agent']
+    # requests cannot decode brotli without an extra package: asking for it returns garbage
+    assert 'br' not in seen['headers']['Accept-Encoding'].replace(' ', '').split(',')
+
+
+EXRX_PAGE = '''<html><head><script>var ad = "Muscles Target Ads";</script>
+<style>.x { color: red }</style></head><body><!-- Muscles Target Old -->
+<script>%s</script><h1>Bench Press</h1><p>Comments Target muscle &amp; grip.</p>
+<h2>Muscles</h2><p><strong>Target</strong></p><ul><li>Pectoralis Major, Sternal</li></ul>
+<p>Synergists</p><ul><li>Deltoid, Anterior</li><li>Triceps Brachii</li></ul>
+<p>Dynamic Stabilizers</p><ul><li>Biceps Brachii</li></ul>
+<p>Stabilizers</p><ul><li>Trapezius, Upper</li></ul>
+<p><a>Exercise Directory</a> | Chest Exercises</p></body></html>''' % ('x();' * 5000)
+
+
+@pytest.fixture
+def exrx_page(monkeypatch):
+    """Serve a page whose muscle list sits after 20,000 characters of ad scripts."""
+    import llm
+    page = types.SimpleNamespace(text=EXRX_PAGE, raise_for_status=lambda: None)
+    monkeypatch.setattr(llm.requests, 'get', lambda url, headers=None, timeout=None: page)
+    return page
+
+
+def test_muscles_from_exrx_reads_only_the_muscle_list(exrx_page, monkeypatch):
+    """Known muscles need no LLM; stabilizers get no share; weights sum to exactly 1."""
+    import llm
+    monkeypatch.setattr(llm, 'call_llm', lambda *a, **k: pytest.fail('LLM not needed'))
+    muscles, status = llm.muscles_from_exrx('Panca', 'exrx.net/WeightExercises/X/BBBenchPress')
+    assert status == 'ok'
+    assert muscles == {'chest': 0.58, 'shoulders': 0.21, 'triceps': 0.21}
+
+
+def test_unknown_target_falls_back_to_the_llm(exrx_page, monkeypatch):
+    import llm
+    prompts = []
+
+    def fake_llm(prompt, system_prompt=None):
+        prompts.append(prompt)
+        return '{"back": 0.7, "shoulders": 0.2, "core": 0.05}'
+    monkeypatch.setattr(llm, 'call_llm', fake_llm)
+    exrx_page.text = EXRX_PAGE.replace('Pectoralis Major, Sternal', 'Splenius')
+    muscles, status = llm.muscles_from_exrx('Collo', 'exrx.net/WeightExercises/X/Y')
+    assert status == 'ok' and sum(muscles.values()) == pytest.approx(1.0)
+    assert prompts[0].endswith('Muscle list:\nTarget Splenius; Synergists '
+                               'Deltoid, Anterior; Triceps Brachii;')
+
+
+# Muscle lists copied from ExRx pages: 1 target, 0.35 helpers of the movement, 0.1 the others
+@pytest.mark.parametrize('section,expected', [
+    ('Target Latissimus Dorsi; Synergists Brachialis; Biceps Brachii; Teres Major; '
+     'Deltoid, Posterior; Coracobrachialis; Trapezius, Lower; Pectoralis Minor;',
+     {'back': 1.0, 'biceps': 0.35, 'shoulders': 0.1}),
+    ('Target Quadriceps; Synergists Gluteus Maximus; Adductor Magnus; Soleus;',
+     {'quads': 1.0, 'glutes': 0.35, 'adductors': 0.35, 'calves': 0.1}),
+    ('Target Hamstrings; Synergists Gastrocnemius; Gracilis; Sartorius; Popliteus;',
+     {'hamstrings': 1.0, 'calves': 0.1}),
+    ('Target Adductors, Hip; Synergists Pectineus; Gracilis;', {'adductors': 1.0}),
+    ('Target Hip Abductors (listed below); Synergists Gluteus Medius; Piriformis;',
+     {'glutes': 1.0}),
+    # rear delts are helped by the back, the other heads by the triceps
+    ('Target Deltoid, Posterior; Synergists Infraspinatus; Deltoid, Lateral; Brachialis;',
+     {'shoulders': 1.0, 'back': 0.35, 'biceps': 0.1}),
+    ('Target Deltoid, Anterior; Synergists Triceps Brachii; Trapezius, Middle;',
+     {'shoulders': 1.0, 'triceps': 0.35, 'back': 0.1}),
+    # the hips help the lower back, not the obliques
+    ('Target Erector Spinae; Synergists Gluteus Maximus; Hamstrings; Adductor Magnus;',
+     {'core': 1.0, 'glutes': 0.35, 'hamstrings': 0.35, 'adductors': 0.1}),
+    ('Target (see comments) Obliques; Synergists Gluteus medius; Iliocastalis lumborum;',
+     {'core': 1.0, 'glutes': 0.1}),
+    ('Target Triceps Brachii; Synergists None;', {'triceps': 1.0}),
+    ('Target Splenius; Synergists Trapezius, Upper;', {}),
+])
+def test_exrx_scores(section, expected):
+    import llm
+    assert llm.exrx_scores(section) == expected
+
+
+def test_to_weights_shares_out_what_it_drops():
+    import llm
+    scores = llm.exrx_scores('Target Erector Spinae; Synergists Gluteus Maximus; Adductor '
+                             'Magnus; Quadriceps; Hamstrings (top half); Soleus;')
+    assert llm._to_weights(scores) == {'core': 0.49, 'glutes': 0.17, 'quads': 0.17,
+                                       'hamstrings': 0.17}
+
+
+def test_muscle_keys_and_groups_agree():
+    """Every key has a label, an analysis group of its own and a way back from the group."""
+    import config
+    import library
+    import llm
+    import ui
+    assert set(llm._MUSCLE_KEYS) == set(library.MUSCLE_KEYS) == set(library.MUSCLE_KEY_LABELS)
+    assert library.MUSCLE_KEY_LABELS == config._MUSCLE_KEY_MAP
+    assert library._IT_TO_KEY == {v: k for k, v in config._MUSCLE_KEY_MAP.items()}
+    assert set(config._MUSCLE_KEY_MAP.values()) == set(config.MUSCLES)
+    assert ui._FALLBACK_MUSCLES == config.MUSCLES
+    assert {g for gs in config._DEFAULT_EX_MUSCLES.values() for g in gs} <= set(config.MUSCLES)
+    # colour + hatch tells every muscle apart; no more hues than the validated palette has
+    looks = {(ui.muscle_color(m), ui.muscle_pattern(m)['shape']) for m in config.MUSCLES}
+    assert len(looks) == len(config.MUSCLES)
+    assert len(config.MUSCLES) - len(ui._SHARED_HUE) == len(ui._LIGHT['SERIES'])
+    # Plotly's default fillmode would draw a hatched bar without its own colour
+    assert all(ui.muscle_pattern(m)['fillmode'] == 'overlay' for m in ui._SHARED_HUE)
+
+
+def test_muscles_from_exrx_never_guesses(exrx_page, monkeypatch):
+    """Without a readable muscle list the LLM is not called: it would guess from the name."""
+    import llm
+    url = 'https://exrx.net/WeightExercises/X/Y'
+    calls = []
+    monkeypatch.setattr(llm, 'call_llm', lambda p, system_prompt=None: calls.append(p) or 'boh')
+    assert llm.muscles_from_exrx('Panca', 'https://example.org/x') == (None, 'url')
+    exrx_page.text = '<h1>Page Not Found</h1>'
+    assert llm.muscles_from_exrx('Panca', url) == (None, 'page')
+    exrx_page.text = ''
+    assert llm.muscles_from_exrx('Panca', url) == (None, 'download')
+    assert calls == []
+    exrx_page.text = EXRX_PAGE.replace('Pectoralis Major, Sternal', 'Splenius')
+    assert llm.muscles_from_exrx('Panca', url) == (None, 'llm')
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('url,expected', [
+    (' https://exrx.net/WeightExercises/A/B ', 'https://exrx.net/WeightExercises/A/B'),
+    ('www.exrx.net/WeightExercises/A/B', 'https://www.exrx.net/WeightExercises/A/B'),
+    ('https://exrx.net/', None), ('https://notexrx.net/a', None),
+    ('https://exrx.net.example.org/a', None), ('ftp://exrx.net/a', None),
+    ('panca piana', None), ('http://[bad', None), ('', None), (None, None),
+])
+def test_normalize_exrx_url(url, expected):
+    import llm
+    assert llm.normalize_exrx_url(url) == expected

@@ -38,7 +38,9 @@ FAVICON = str(STATIC_DIR / "favicon.png")
 FONT = "Inter, -apple-system, 'Segoe UI', Roboto, sans-serif"
 
 # ── Colour tokens ─────────────────────────────────────────────────────────────
-# Validated categorical palette, fixed order = config.MUSCLES order, never cycled.
+# Validated categorical palette, fixed order = config.MUSCLES order, never cycled. Eight
+# hues are the most that stay distinguishable: the muscles in _SHARED_HUE reuse the hue of
+# the group next to them plus a hatch (muscle_pattern), never a ninth colour.
 # Same hues stepped for the dark surface. Status colours are mode-independent and
 # must always be paired with an icon + label.
 
@@ -99,8 +101,12 @@ _ALIASES = {"REST": "TRACK", "GYM": "ACCENT"}
 
 # Fallback muscle order, identical to config.MUSCLES; used only when config has not
 # been imported (e.g. the UI gallery), so ui.py never triggers a data read itself.
-_FALLBACK_MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti',
-                     'Core', 'Femorali', 'Schiena', 'Bicipiti']
+_FALLBACK_MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Polpacci', 'Adduttori',
+                     'Core', 'Femorali', 'Glutei', 'Schiena', 'Bicipiti']
+
+# Muscle → (group whose hue it shares, Plotly pattern shape that tells it apart)
+_SHARED_HUE = {'Polpacci': ('Quadricipiti', '/'), 'Adduttori': ('Quadricipiti', 'x'),
+               'Glutei': ('Femorali', '/')}
 
 IT_MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio',
              'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre']
@@ -162,12 +168,22 @@ def _muscle_order() -> list:
 
 def muscle_color(muscle: str) -> str:
     """Fixed palette slot for a muscle (config.MUSCLES order); MUTED if unknown."""
-    order = _muscle_order()
+    muscle = _SHARED_HUE.get(muscle, (muscle,))[0]
+    order = [m for m in _muscle_order() if m not in _SHARED_HUE]
     series = palette()["SERIES"]
     try:
         return series[order.index(muscle) % len(series)]
     except ValueError:
         return palette()["MUTED"]
+
+
+def muscle_pattern(muscle: str) -> dict:
+    """Plotly marker.pattern of a muscle: a hatch when it shares its hue, else solid.
+    Needed wherever colour is the only thing telling two muscles apart (stacked bars).
+    "overlay" keeps the bar colour under the hatch: Plotly's default leaves it transparent."""
+    shape = _SHARED_HUE.get(muscle, ("", ""))[1]
+    return dict(shape=shape, fillmode="overlay", fgcolor=palette()["SURFACE"], fgopacity=1,
+                size=6, solidity=0.3)
 
 
 def muscle_colors() -> dict:

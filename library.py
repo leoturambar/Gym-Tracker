@@ -23,7 +23,7 @@ SET_TYPES = ['standard', 'amrap', 'drop_inverse', 'fixed_plus', 'none']
 
 # exercises.json muscle keys (fractional weights) and their Italian labels
 MUSCLE_KEYS = ['chest', 'shoulders', 'triceps', 'back', 'biceps',
-               'quads', 'hamstrings', 'core', 'glutes', 'calves']
+               'quads', 'hamstrings', 'glutes', 'adductors', 'calves', 'core']
 MUSCLE_KEY_LABELS = {
     'chest':      'Petto',
     'shoulders':  'Spalle',
@@ -35,6 +35,7 @@ MUSCLE_KEY_LABELS = {
     'core':       'Core',
     'glutes':     'Glutei',
     'calves':     'Polpacci',
+    'adductors':  'Adduttori',
 }
 TYPE_LABELS_IT = {
     'weighted':    'Sovraccarico (kg)',
@@ -54,7 +55,8 @@ SET_TYPE_LABELS_IT = {
 # Italian muscle group → exercises.json key (to turn EX_MUSCLES fallbacks into weights)
 _IT_TO_KEY = {'Petto': 'chest', 'Spalle': 'shoulders', 'Tricipiti': 'triceps',
               'Schiena': 'back', 'Bicipiti': 'biceps', 'Quadricipiti': 'quads',
-              'Femorali': 'hamstrings', 'Core': 'core'}
+              'Femorali': 'hamstrings', 'Core': 'core', 'Glutei': 'glutes',
+              'Polpacci': 'calves', 'Adduttori': 'adductors'}
 
 
 # ── File I/O ──────────────────────────────────────────────────────────────────

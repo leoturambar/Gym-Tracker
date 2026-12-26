@@ -67,8 +67,10 @@ because Streamlit writes the formatted label to the URL and drops plain ids.
 ## Design system
 All visuals go through ui.py: `ui.page_header`, `ui.section`, `ui.stat_tiles`,
 `ui.card`, `ui.bar_list`, `ui.badge`, `ui.empty_state`, `ui.style_fig` + `ui.plot`.
-Chart colours: `ui.SERIES` (validated colour-blind-safe palette, fixed order, one
-slot per muscle in MUSCLES order, light/dark variants via `st.context.theme`);
+Chart colours: `ui.SERIES` (validated colour-blind-safe palette, fixed order, light/dark
+variants via `st.context.theme`). Eight hues for 11 muscles: Polpacci and Adduttori share the
+hue of Quadricipiti, Glutei that of Femorali, so stacked muscle charts must also pass
+`marker_pattern=ui.muscle_pattern(m)`; never add a ninth hue;
 status colours (`ui.GOOD/WARN/SERIOUS/CRIT`) always paired with icon + label.
 Orange (`ui.ACCENT`) means gym everywhere; sports get `ui.sport_color(rank)` (rank by
 all-time minutes, orange slot skipped) on every page, so a sport keeps its colour.
@@ -109,6 +111,8 @@ Muscle contribution is fractional, not binary. Each exercise has a `muscles`
 dict in exercises.json mapping muscle group → weight (summing to 1.0).
 RTV is multiplied by these weights when accumulating per-muscle scores; `muscle_split`
 rescales weights that do not sum to 1.
+The 11 keys (`library.MUSCLE_KEYS`) map one to one to the analysis groups
+(`config._MUSCLE_KEY_MAP` → `config.MUSCLES`). The lower back (erector spinae) is core.
 
 Period comparison scores are normalized by calendar weeks (RTV per week),
 not session count — this makes different period lengths directly comparable
@@ -276,10 +280,21 @@ Four focus modes, each with a full paragraph of instructions, plus a free questi
 and session duration/RPE when present.
 
 ### ExRx enrichment
-In Profilo > Esercizi, users paste ExRx URLs for individual exercises. The app
-fetches the page and calls the LLM to extract muscle weights into the exercises.json
-muscles dict, setting source: "exrx". HTTP requests use browser-like headers
-to avoid bot detection.
+Pasting an ExRx link in the add / edit exercise dialog (Profilo > Esercizi) fills the muscle
+weights straight away; the user reviews them and saves (source: "exrx", "manual" if edited).
+A link already saved is read again only with "Rileggi". "Arricchimento da ExRx" does the same
+for one existing exercise and saves directly; "Cerca su ExRx" in the logger uses the saved
+link, else a web search (often blocked by a CAPTCHA: never try to get around it).
+All of them go through `llm.muscles_from_exrx(name, url)` → (weights summing to 1, 'ok') or
+(None, reason). Only the page's Target and Synergists lists count (`exrx_muscle_section`):
+stabilizers get no share. `exrx_scores` turns them into weights with a fixed rule, no LLM:
+target 1, synergists that drive the movement with it 0.35 (`_HELPERS`, e.g. triceps in
+presses, biceps in pulls), any other 0.1, then rescaled to sum to 1. ExRx names muscles
+without quantities; about a third is a bit less than the half set usually credited to
+indirect work. `enrich_from_page` (LLM) is the fallback when the target is not in
+`_EXRX_MUSCLES`; without those lists nothing is called, or the LLM would guess from the
+exercise name. HTTP requests use browser-like headers to avoid bot detection, but never
+accept brotli: requests cannot decode it without an extra package.
 
 ## Testing and demo data
 - `python -m pytest tests -q -p no:cacheprovider` (golden tests pin the RTV/e1RM numbers)
