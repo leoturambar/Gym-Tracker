@@ -339,6 +339,7 @@ def render_trend(ctx: Ctx) -> None:
                             hovertemplate="<b>Totale: %{y:.2f}</b><extra></extra>")
         for m in muscles:
             fig.add_bar(x=x, y=weekly[m], name=m, marker_color=ui.muscle_color(m),
+                        marker_pattern=ui.muscle_pattern(m) if len(muscles) > 1 else None,
                         marker_opacity=opacity,
                         hovertemplate=f"{m}: %{{y:.2f}}<extra></extra>")
         if ref_total > 0:

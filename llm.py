@@ -1,6 +1,8 @@
+import html
 import json
 import os
 import re
+from urllib.parse import urlsplit
 
 import pandas as pd
 import requests
@@ -577,9 +579,30 @@ def get_llm_analysis(user_profile: dict, df_current, df_previous=None,
 # ── Exercise library helpers (muscle weights via LLM / ExRx) ─────────────────
 
 _MUSCLE_KEYS = ['chest', 'shoulders', 'triceps', 'back', 'biceps',
-                'quads', 'hamstrings', 'core', 'glutes', 'calves']
+                'quads', 'hamstrings', 'glutes', 'adductors', 'calves', 'core']
 
 _JSON_SYSTEM = 'You are a biomechanics expert. Respond with valid JSON only.'
+
+
+def _parse_weights(response: str) -> dict:
+    """
+    {muscle key: weight >= 0.05} from the first JSON object of an LLM answer, {} if none.
+    Models repeat a key ("back" for the lats, "back" again for the rhomboids) and append
+    corrected objects after the first: repeated keys are added up (json alone would keep
+    only the last one) and whatever follows the first object is ignored.
+    """
+    def add_up(pairs):
+        out: dict = {}
+        for k, v in pairs:
+            if k in _MUSCLE_KEYS:
+                out[k] = out.get(k, 0.0) + float(v)
+        return out
+
+    start = response.find('{')
+    if start == -1:
+        return {}
+    data, _ = json.JSONDecoder(object_pairs_hook=add_up).raw_decode(response, start)
+    return {k: round(v, 3) for k, v in data.items() if v >= 0.05}
 
 
 def suggest_muscles(name: str, ex_type: str) -> dict | None:
@@ -587,20 +610,16 @@ def suggest_muscles(name: str, ex_type: str) -> dict | None:
     prompt = (
         f'You are a biomechanics expert. For the exercise "{name}" (type: {ex_type}), '
         'return the primary muscle contributions as a JSON object.\n'
-        'Use only these keys: chest, shoulders, triceps, back, biceps, quads, hamstrings, core, glutes, calves.\n'
+        f'Use only these keys: {", ".join(_MUSCLE_KEYS)}.\n'
+        'Muscles that assist the main one (triceps in presses, biceps in rows and pulldowns) '
+        'get about a third of its share; muscles that only stabilise get nothing.\n'
         'Values must be floats that sum to exactly 1.0. Include only muscles with weight >= 0.05.\n'
         'Return ONLY the JSON object, no explanation, no markdown. Example:\n'
         '{"chest": 0.5, "shoulders": 0.3, "triceps": 0.2}'
     )
     try:
         response = call_llm(prompt, system_prompt=_JSON_SYSTEM)
-        start    = response.find('{')
-        end      = response.rfind('}') + 1
-        if start == -1 or end == 0:
-            return None
-        data     = json.loads(response[start:end])
-        filtered = {k: round(float(v), 3) for k, v in data.items()
-                    if k in _MUSCLE_KEYS and float(v) >= 0.05}
+        filtered = _parse_weights(response)
         return filtered or None
     except Exception:
         return None
@@ -620,45 +639,163 @@ def search_exrx_url(exercise_name: str) -> str | None:
 
 
 def fetch_page_text(url: str, max_chars: int = 4000) -> str:
-    """Visible text of a web page (tags stripped, browser-like headers), '' on failure."""
+    """Visible text of a web page (scripts, styles and tags stripped), '' on failure.
+
+    Browser-like headers avoid bot detection, but never advertise an encoding requests
+    cannot decode: with "br" and no brotli package the text is binary garbage.
+    """
     try:
         headers = {
             "User-Agent":      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
             "Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "en-US,en;q=0.5",
-            "Accept-Encoding": "gzip, deflate, br",
+            "Accept-Encoding": "gzip, deflate",
             "Connection":      "keep-alive",
         }
         resp = requests.get(url, headers=headers, timeout=10)
         resp.raise_for_status()
-        text = re.sub(r'<[^>]+>', ' ', resp.text)
-        text = re.sub(r'\s+', ' ', text).strip()
+        text = re.sub(r'(?is)<(script|style|noscript)\b.*?</\1\s*>', ' ', resp.text)
+        text = re.sub(r'(?s)<!--.*?-->', ' ', text)
+        text = re.sub(r'(?i)</li\s*>', '; ', text)      # keep list items apart
+        text = re.sub(r'<[^>]+>', ' ', text)
+        text = re.sub(r'\s+', ' ', html.unescape(text)).replace(' ;', ';').strip()
         return text[:max_chars]
     except Exception:
         return ''
 
 
+# ExRx muscle name → muscle key. Small muscles that would only add noise (coracobrachialis,
+# pectoralis minor, serratus, sartorius, gracilis…) are left out on purpose.
+_EXRX_MUSCLES = [(re.compile(p), k) for p, k in (
+    (r'\bpectoralis major\b', 'chest'),
+    (r'\bdeltoid', 'shoulders'),
+    (r'\btriceps\b', 'triceps'),
+    (r'\b(biceps brachii|brachialis|brachioradialis)\b', 'biceps'),
+    (r'\b(latissimus|trapezius|rhomboids?|teres|infraspinatus|back)\b', 'back'),
+    (r'\b(quadriceps|rectus femoris|vastus)\b', 'quads'),
+    (r'\b(hamstrings?|biceps femoris|semitendinosus|semimembranosus)\b', 'hamstrings'),
+    (r'\b(gluteus|hip abductors)\b', 'glutes'),
+    (r'\b(adductors|adductor magnus)\b', 'adductors'),
+    (r'\b(gastrocnemius|soleus)\b', 'calves'),
+    (r'\b(abdominis|obliques|iliopsoas|psoas|hip flexors|erector spinae|quadratus lumborum'
+     r'|ilioc[ao]stalis)\b', 'core'),
+)]
+# How much a synergist works compared with the target (1.0). ExRx lists muscles without
+# quantities: a helper that really drives the movement gets about a third, a bit less than the
+# half set usually credited to indirect work; the others only a trace.
+_HELPER_SCORE, _MINOR_SCORE = 0.35, 0.1
+_HELPERS = {
+    'chest':      ('shoulders', 'triceps'),
+    'shoulders':  ('triceps',),
+    'triceps':    ('chest', 'shoulders'),
+    'back':       ('biceps',),
+    'quads':      ('glutes', 'adductors'),
+    'hamstrings': ('glutes', 'adductors'),
+    'glutes':     ('quads', 'hamstrings'),
+    # Single target muscles whose helpers differ from the rest of their group
+    'deltoid, posterior': ('back',),
+    'erector spinae':     ('glutes', 'hamstrings', 'quads'),
+}
+
+
+def exrx_scores(section: str) -> dict:
+    """
+    {muscle key: score} from an ExRx muscle list ("Target …; Synergists …; …;"), {} when no
+    target is recognised. Fixed names and a fixed rule: same list, same result, no LLM.
+    """
+    def keys(text: str) -> list:
+        return [k for name in text.lower().split(';') for p, k in _EXRX_MUSCLES if p.search(name)]
+
+    target, _, synergists = section.partition('Synergists')
+    scores = {k: 1.0 for k in keys(target)}
+    single = [m for m in ('deltoid, posterior', 'erector spinae') if m in target.lower()]
+    helpers = {h for k in single or scores for h in _HELPERS.get(k, ())}
+    if scores:
+        for k in keys(synergists):
+            scores.setdefault(k, _HELPER_SCORE if k in helpers else _MINOR_SCORE)
+    return scores
+
+
 def enrich_from_page(exercise_name: str, page_text: str) -> dict | None:
-    """Extract muscle weights from an ExRx page text via the LLM ({key: weight} or None)."""
+    """Muscle weights the LLM reads in an ExRx muscle list ({key: weight} or None): the
+    fallback for lists whose target is not in _EXRX_MUSCLES."""
     prompt = (
-        f'From the following ExRx exercise page content for "{exercise_name}", '
-        'extract the muscle contributions as a JSON object.\n'
-        'Use only these keys: chest, shoulders, triceps, back, biceps, quads, hamstrings, core, glutes, calves.\n'
-        'Values must be floats that sum to approximately 1.0. Include only muscles with weight >= 0.05.\n'
-        'Return ONLY the JSON object, no explanation.\n\n'
-        f'Page content:\n{page_text}'
+        f'You are a biomechanics expert. Below is the muscle list of the exercise "{exercise_name}" '
+        'from its ExRx page. Turn it into fractional weights as a JSON object.\n'
+        'Target muscles get the largest share. A synergist that drives the movement together '
+        'with the target gets about a third of its share, the others 0.05. '
+        'Never add a muscle that is not listed. Use each key once, adding up its muscles.\n'
+        f'Use only these keys: {", ".join(_MUSCLE_KEYS)}. Muscles without a key count towards '
+        'the closest one; erector spinae and hip flexors are core.\n'
+        'Values must be floats that sum to exactly 1.0. Include only muscles with weight >= 0.05.\n'
+        'Return ONLY the JSON object, no explanation, no markdown.\n\n'
+        f'Muscle list:\n{page_text}'
     )
     try:
         response = call_llm(prompt, system_prompt=_JSON_SYSTEM)
-        start    = response.find('{')
-        end      = response.rfind('}') + 1
-        if start == -1 or end == 0:
-            return None
-        data     = json.loads(response[start:end])
-        filtered = {k: round(float(v), 3) for k, v in data.items()
-                    if k in _MUSCLE_KEYS and float(v) >= 0.05}
+        filtered = _parse_weights(response)
         if not filtered or sum(filtered.values()) < 0.5:
             return None
         return filtered
     except Exception:
         return None
+
+
+def normalize_exrx_url(url: str | None) -> str | None:
+    """ExRx page URL with its scheme (a pasted "exrx.net/…" works too), None if not ExRx."""
+    url = (url or '').strip()
+    if url and '://' not in url:
+        url = f'https://{url}'
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or '').lower()
+    except ValueError:
+        return None
+    is_exrx = host == 'exrx.net' or host.endswith('.exrx.net')
+    return url if is_exrx and parts.scheme in ('http', 'https') and parts.path.strip('/') else None
+
+
+def exrx_muscle_section(page_text: str) -> str:
+    """The "Muscles: Target / Synergists" lists of an ExRx page, '' if missing.
+
+    Stabilizers are left out: they only hold the position, yet the LLM gives them a share
+    (a hammer curl came out 25% shoulders and back).
+    """
+    m = re.search(r'\bMuscles\s+(Target\b.*?)'
+                  r'(?=\s*\b(?:(?:Dynamic |Antagonist )?Stabilizers|Exercise Directory)\b|$)',
+                  page_text)
+    return m.group(1)[:1500].strip() if m else ''
+
+
+def _to_weights(scores: dict) -> dict:
+    """Scores → weights with two decimals that sum to 1, without shares under 5%."""
+    total = sum(scores.values())
+    kept = {k: v for k, v in scores.items() if v / total >= 0.05}
+    total = sum(kept.values())
+    weights = {k: round(v / total, 2) for k, v in kept.items()}
+    top = max(weights, key=weights.get)
+    weights[top] = round(weights[top] + 1.0 - sum(weights.values()), 2)
+    return weights
+
+
+def muscles_from_exrx(exercise_name: str, url: str) -> tuple[dict | None, str]:
+    """
+    Muscle weights read from an ExRx exercise page: ({key: weight} summing to 1, 'ok') or
+    (None, reason), reason being 'url' (not an ExRx link), 'download', 'page' (no muscle
+    list on it) or 'llm'. The LLM is asked only about a list with an unknown target, and only
+    ever sees that list: without one it would guess from the exercise name and the guess
+    would be stored as ExRx data.
+    """
+    url = normalize_exrx_url(url)
+    if not url:
+        return None, 'url'
+    page = fetch_page_text(url, max_chars=20000)
+    if not page:
+        return None, 'download'
+    section = exrx_muscle_section(page)
+    if not section:
+        return None, 'page'
+    muscles = exrx_scores(section) or enrich_from_page(exercise_name or 'this exercise', section)
+    if not muscles:
+        return None, 'llm'
+    return _to_weights(muscles), 'ok'

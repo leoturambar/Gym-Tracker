@@ -83,7 +83,7 @@ LIBRARY = [
      'muscles': {'glutes': 0.8, 'hamstrings': 0.2}, 'set_type': 'standard', 'sets': 3,
      'reps': 12, 'default': 35, 'reference_load': 40, '_inc': 2.5},
     {'name': 'Adduttori macchina', 'type': 'weighted', 'day_ids': ['D2', 'D4'],
-     'muscles': {'quads': 0.7, 'glutes': 0.3}, 'set_type': 'standard', 'sets': 3, 'reps': 12,
+     'muscles': {'adductors': 1.0}, 'set_type': 'standard', 'sets': 3, 'reps': 12,
      'default': 35, 'reference_load': 50, 'no_amrap': True, '_inc': 2.5},
     {'name': 'Abduttori macchina', 'type': 'weighted', 'day_ids': ['D2', 'D4'],
      'muscles': {'glutes': 1.0}, 'set_type': 'standard', 'sets': 3, 'reps': 12,

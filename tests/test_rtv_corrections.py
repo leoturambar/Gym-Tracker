@@ -129,7 +129,7 @@ def test_core_is_in_line_with_the_other_muscles_on_demo_data(demo_df):
     pct = {m: scores[m] / ref[m] for m in metrics.MUSCLES}
     others = [v for m, v in pct.items() if m != 'Core']
     assert pct['Core'] < 1.25 * max(others)
-    assert scores['Core'] < scores['Femorali']
+    assert scores['Core'] < scores['Femorali'] + scores['Glutei']
 
 
 # ── weeks per period ─────────────────────────────────────────────────────────

@@ -5,7 +5,8 @@ import os
 from paths import data_path
 
 # Gruppi muscolari
-MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Core', 'Femorali', 'Schiena', 'Bicipiti']
+MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Polpacci', 'Adduttori', 'Core',
+           'Femorali', 'Glutei', 'Schiena', 'Bicipiti']
 
 # Tipi di esercizio
 # weighted     → peso esterno (kg)
@@ -100,10 +101,10 @@ EX_MUSCLES = {
     'Plank':                        ['Core'],
     'Leg press (piedi medi)':       ['Quadricipiti'],
     'Leg extension':                ['Quadricipiti'],
-    'Glute machine':                ['Femorali'],
-    'Adduttori':                    ['Quadricipiti'],
-    'Abduttori':                    ['Femorali'],
-    'Calf raise':                   ['Quadricipiti'],
+    'Glute machine':                ['Glutei'],
+    'Adduttori':                    ['Adduttori'],
+    'Abduttori':                    ['Glutei'],
+    'Calf raise':                   ['Polpacci'],
     'Addominali laterali':          ['Core'],
     'Abs machine':                  ['Core'],
     'Hanging leg raise':            ['Core'],
@@ -175,8 +176,9 @@ _MUSCLE_KEY_MAP = {
     'quads':      'Quadricipiti',
     'hamstrings': 'Femorali',
     'core':       'Core',
-    'glutes':     'Femorali',    # closest existing group
-    'calves':     'Quadricipiti',  # matches existing Calf raise mapping
+    'glutes':     'Glutei',
+    'calves':     'Polpacci',
+    'adductors':  'Adduttori',
 }
 
 _DAY_ID_MAP = {'D1': 1, 'D2': 2, 'D3': 3, 'D4': 4}

@@ -21,7 +21,7 @@ st.set_page_config(page_title="UI gallery · Gym Tracker", page_icon=ui.FAVICON,
 ui.inject_css()
 st.logo(ui.logo_path(), size="large")
 
-MUSCLES = ['Petto', 'Spalle', 'Tricipiti', 'Quadricipiti', 'Core', 'Femorali', 'Schiena', 'Bicipiti']
+MUSCLES = ui._FALLBACK_MUSCLES
 today = date.today()
 
 # ── Header ────────────────────────────────────────────────────────────────────
@@ -194,7 +194,7 @@ with ui.card("chart_stack"):
     fig = go.Figure()
     for m in MUSCLES:
         fig.add_bar(x=x, y=rng.uniform(0.5, 3.0, len(x)), name=m,
-                    marker_color=ui.muscle_color(m),
+                    marker_color=ui.muscle_color(m), marker_pattern=ui.muscle_pattern(m),
                     hovertemplate=f"{m}: %{{y:.2f}}<extra></extra>")
     fig.update_layout(barmode="stack", yaxis_title="RTV / settimana")
     ui.ref_line(fig, 16.0, "Riferimento", ui.fmt_num(16.0))
@@ -297,7 +297,7 @@ with ui.card("palette"):
     sw = lambda c, label: (f'<span style="display:inline-flex;align-items:center;gap:.4rem;'
                            f'margin:0 1rem .4rem 0"><i class="gt-dot" style="background:{c};'
                            f'width:1rem;height:1rem;border-radius:4px"></i>{label}</span>')
-    st.html("".join(sw(c, m) for c, m in zip(ui.SERIES, MUSCLES)))
+    st.html("".join(sw(c, m) for c, m in ((ui.muscle_color(m), m) for m in MUSCLES)))
     st.html("".join(sw(getattr(ui, k), k.title()) for k in ("GOOD", "WARN", "SERIOUS", "CRIT",
                                                             "MUTED", "ACCENT", "SPORT")))
     st.html("".join(sw(c, f"SEQ {i}") for i, c in enumerate(ui.SEQ)))

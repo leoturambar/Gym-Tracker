@@ -65,7 +65,7 @@ The exercise library lives in `data/exercises.json` rather than hardcoded config
 
 `reference_load` is the representative load (kg or seconds) used to auto-compute the reference athlete benchmark. The reference athlete is not hardcoded anywhere — `get_reference_rtv_weekly()` in metrics.py derives it at runtime as a 75 kg intermediate athlete following your own routine: same days, sets and reps, at reference loads, with more reps on pure bodyweight exercises.
 
-Muscle weights come from ExRx.net, the most comprehensive publicly available database of exercise biomechanics. The enrichment flow in the Profilo tab fetches the ExRx page for any exercise by URL, extracts primary and secondary muscle involvement using the LLM, and writes the result back to the database. Exercises enriched this way are flagged with `"source": "exrx"`.
+Muscle weights come from ExRx.net, the most comprehensive publicly available database of exercise biomechanics. Pasting an ExRx link while creating or editing an exercise in the Profilo tab fetches the page, reads the target and synergist muscles from its list, and fills in the weights for review before saving. ExRx names the muscles but not how much each one works, so a fixed rule does that part: a synergist that really drives the movement (triceps in a press, biceps in a row) gets about a third of the target's score, any other only a trace. It used to be the LLM's job, but the same page gave different weights on different days; now the LLM only steps in for a muscle the rule doesn't know. Exercises enriched this way are flagged with `"source": "exrx"`.
 
 ## LLM Backend
 
