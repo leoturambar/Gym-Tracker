@@ -44,7 +44,7 @@ The app is a multipage Streamlit app with a top navigation bar, a custom light/d
 
 **Sport** covers everything outside the gym: running, cycling, swimming, padel, football, climbing, yoga and custom sports. Each sport shows only the fields it needs (distance, elevation, heart rate, RPE, how it felt), computes pace or speed, and tracks personal bests. Statistics show weekly minutes by sport and per-sport totals.
 
-**Analisi** goes deep. Muscoli has the muscle balance radar and bar list, comparing the current period with the previous one and with the auto-computed reference athlete. Trend has weekly RTV per muscle. Costanza has day and week-of-year calendars. Progressi has the records and stalls table plus load, e1RM and RTV charts per exercise. Carico has the weekly session-RPE load across gym and sport and the acute:chronic workload ratio.
+**Analisi** goes deep. Muscoli has the muscle balance radar and bar list, comparing the current period with the previous one and with the auto-computed reference athlete; with the comparison on, each radar axis is the percentage of that muscle's reference volume, so the reference is a regular ring at 100%. Trend has weekly RTV per muscle. Costanza has day and week-of-year calendars. Progressi has the records and stalls table plus load, e1RM and RTV charts per exercise. Carico has the weekly session-RPE load across gym and sport and the acute:chronic workload ratio.
 
 **Coach** runs the AI analysis: four focus modes plus a free question, with the answer streamed as it is written and every analysis saved in a history.
 

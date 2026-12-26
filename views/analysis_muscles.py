@@ -22,6 +22,7 @@ from views.analysis_common import (Ctx, bodyweight_warning, coach_button, fmt_ch
 _METRICS = {"rtv": "Carico relativo (RTV)", "freq": "Frequenza esercizi"}
 _PERIODS = {"week": "7 giorni", "month": "Mese", "year": "Anno"}
 _ALL = "Tutti"
+_PCT_MAX = 2.0     # % of reference: radar and bars stop at 200%, labels keep the real value
 
 
 # ── Period labels ──────────────────────────────────────────────────────────────
@@ -96,32 +97,57 @@ def _muscle_insights(metric: str, a: dict, b: dict, ref: dict, info: dict,
 
 
 def _radar(a: dict, b: dict, ref: dict | None, info: dict, unit: str) -> go.Figure:
+    """
+    Muscle radar of the current (a) and previous (b) period.
+
+    With a reference every axis is the % of that muscle's reference volume, so the
+    reference athlete is a regular ring at 100%. Raw RTV is not comparable between
+    muscles (the routine gives each one a different amount of work): drawn as is,
+    the reference would look unbalanced.
+    """
     theta = MUSCLES + [MUSCLES[0]]
 
-    def closed(d: dict) -> list:
-        return [d.get(m, 0.0) for m in MUSCLES] + [d.get(MUSCLES[0], 0.0)]
+    def pct(d: dict, m: str) -> float | None:
+        return d.get(m, 0.0) / ref[m] if ref.get(m, 0) > 0 else None
+
+    def radius(d: dict, m: str) -> float:
+        return min(pct(d, m) or 0.0, _PCT_MAX) if ref else d.get(m, 0.0)
+
+    def hover(d: dict, m: str) -> str:
+        raw = f"{ui.fmt_num(d.get(m, 0.0), 2)} {unit}"
+        if not ref:
+            return raw
+        p = pct(d, m)
+        return f"{ui.fmt_pct(p) if p is not None else 'nessun riferimento'} · {raw}"
+
+    def series(d: dict) -> dict:
+        return dict(r=[radius(d, m) for m in theta], theta=theta,
+                    customdata=[hover(d, m) for m in theta])
 
     fig = go.Figure()
     fig.add_scatterpolar(
-        r=closed(b), theta=theta, name=info["prev"], fill="toself",
+        **series(b), name=info["prev"], fill="toself",
         line=dict(color=ui.MUTED, dash="dash", width=2), fillcolor=ui.rgba(ui.MUTED, 0.10),
-        hovertemplate=f"%{{theta}}: %{{r:.2f}} {unit}<extra>{info['prev']}</extra>")
+        hovertemplate=f"%{{theta}}: %{{customdata}}<extra>{info['prev']}</extra>")
     fig.add_scatterpolar(
-        r=closed(a), theta=theta, name=info["cur"], fill="toself",
+        **series(a), name=info["cur"], fill="toself",
         line=dict(color=ui.INFO, width=2), fillcolor=ui.rgba(ui.INFO, 0.15),
-        hovertemplate=f"%{{theta}}: %{{r:.2f}} {unit}<extra>{info['cur']}</extra>")
-    values = list(a.values()) + list(b.values())
+        hovertemplate=f"%{{theta}}: %{{customdata}}<extra>{info['cur']}</extra>")
+    values = [radius(d, m) for d in (a, b) for m in MUSCLES]
     if ref:
         fig.add_scatterpolar(
-            r=closed(ref), theta=theta, name="Riferimento", mode="lines",
+            r=[1.0] * len(theta), theta=theta, name="Riferimento (100%)", mode="lines",
+            customdata=[f"{ui.fmt_num(ref.get(m, 0.0), 2)} {unit}" for m in theta],
             line=dict(color=ui.TEXT2, dash="dot", width=1.5),
-            hovertemplate=f"%{{theta}}: %{{r:.2f}} {unit}<extra>Riferimento</extra>")
-        values += list(ref.values())
+            hovertemplate="%{theta}: %{customdata}<extra>Riferimento</extra>")
+        values.append(1.0)
     axis_max = (max(values) if any(values) else 1.0) * 1.15
     # Rotated by half a sector: no muscle label sits straight above or below the
     # chart, so the legend under it never collides with an axis label.
     fig.update_polars(radialaxis=dict(range=[0, axis_max], angle=90),
                       angularaxis=dict(direction="clockwise", rotation=90 - 180 / len(MUSCLES)))
+    if ref:
+        fig.update_polars(radialaxis=dict(tickformat=".0%", dtick=0.25 if axis_max <= 1.5 else 0.5))
     ui.style_fig(fig, height=460, margin=dict(l=56, r=56, t=32, b=76))
     legend_below(fig, y=-0.1)
     return fig
@@ -180,11 +206,14 @@ def render_muscles(ctx: Ctx) -> None:
         with left:
             fig = _radar(a, b, ref if show_ref else None, info, unit)
             ui.plot(fig, key="an_mus_radar")
+            if show_ref:
+                st.caption("Ogni asse è la % del volume di riferimento di quel muscolo: "
+                           "l'anello tratteggiato è il 100%.")
         with right:
             if show_ref:
                 pcts = {m: (a[m] / ref[m]) if ref.get(m, 0) > 0 else None for m in MUSCLES}
                 known = [p for p in pcts.values() if p is not None]
-                vmax = min(max(1.25, (max(known) if known else 0) * 1.05), 2.0)
+                vmax = min(max(1.25, (max(known) if known else 0) * 1.05), _PCT_MAX)
                 order = sorted(MUSCLES, key=lambda m: -(pcts[m] or 0))
                 st.markdown("**% del riferimento** · RTV a settimana")
                 ui.bar_list([{

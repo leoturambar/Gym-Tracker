@@ -153,7 +153,11 @@ where a stronger athlete can only do more reps. It calls `compute_rtv` and `musc
 so athlete and reference always share one formula. Returns weekly RTV per muscle in Italian
 muscle names. There is no hardcoded `REFERENCE_ATHLETE` in config.py.
 Because it follows the athlete's own routine, compare muscles by % of reference: raw RTV
-differs between groups by design.
+differs between groups by design. The Muscoli radar therefore plots % of reference when the
+comparison is on (the reference is a regular ring at 100%) and raw RTV when it is off.
+Never cap the reference's weekly sets per muscle: the athlete's own sets would not be capped,
+so whoever follows the routine in full would show a core at 130-200% while the rest stays
+below 100%.
 
 ### Routine sync on save
 When a new session is saved with "Aggiorna la scheda" on, views/workout.py calls

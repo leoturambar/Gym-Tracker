@@ -133,6 +133,26 @@ def test_core_is_in_line_with_the_other_muscles_on_demo_data(demo_df):
     assert scores['Core'] < scores['Femorali'] + scores['Glutei'] + scores['Adduttori']
 
 
+def test_radar_plots_percent_of_reference(data_dir):
+    """Raw RTV made the reference athlete look unbalanced: it must be a regular ring."""
+    from config import MUSCLES
+    from views.analysis_muscles import _PCT_MAX, _radar
+    info = {'cur': 'Ora', 'prev': 'Prima'}
+    ref = {m: 5.0 for m in MUSCLES} | {'Core': 30.0, 'Polpacci': 0.0}
+    cur = {m: 2.5 for m in MUSCLES} | {'Core': 15.0, 'Petto': 50.0}
+    prev = {m: 0.0 for m in MUSCLES}
+
+    before, now, ring = _radar(cur, prev, ref, info, 'RTV/sett.').data
+    r, hover = dict(zip(now.theta, now.r)), dict(zip(now.theta, now.customdata))
+    assert set(ring.r) == {1.0}
+    assert r['Core'] == r['Spalle'] == pytest.approx(0.5)      # same %, very different RTV
+    assert r['Petto'] == _PCT_MAX and hover['Petto'] == '1.000% · 50 RTV/sett.'
+    assert r['Polpacci'] == 0 and hover['Polpacci'].startswith('nessun riferimento')
+
+    before, now = _radar(cur, prev, None, info, 'RTV/sett.').data          # comparison off
+    assert dict(zip(now.theta, now.r))['Core'] == 15.0
+
+
 # ── weeks per period ─────────────────────────────────────────────────────────
 
 def test_period_weeks():
