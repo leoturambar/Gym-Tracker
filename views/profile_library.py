@@ -462,7 +462,7 @@ def new_dialog(preset_days: list) -> None:
 def _exrx_tool() -> None:
     with st.expander("Arricchimento da ExRx", icon=":material/travel_explore:"):
         st.caption("Seleziona un esercizio, incolla l'URL ExRx corrispondente e avvia "
-                   "l'estrazione: l'AI legge la pagina e aggiorna i pesi muscolari.")
+                   "l'estrazione: i pesi muscolari si aggiornano dall'elenco della pagina.")
         recs = [r for r in library.load_exercises_json() if r.get('name')]
         if not recs:
             st.info("La libreria non ha ancora esercizi salvati: crea o modifica un esercizio "
